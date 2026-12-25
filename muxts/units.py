@@ -14,6 +14,8 @@ relative to ground while a PMOS is measured.
 """
 from __future__ import annotations
 
+from dataclasses import replace
+
 from . import cells
 from .config import Config, UnitSpec
 from .primitives import FETS, PREFIX, cap, fet, res
@@ -47,8 +49,11 @@ class Unit:
         """The device as the layout draws it, for LVS."""
         self.dut(s)
 
-    def subckt(self, cfg: Config, drawn: bool = False) -> Subckt:
-        s = Subckt("unit_" + self.dut_name(), PORTS)
+    def subckt(self, cfg: Config, drawn: bool = False,
+               contact: tuple[float, float] | None = None, suffix: str = "") -> Subckt:
+        """contact: resistance in ohm from the drain and source sense taps to the device,
+        taken from the layout. suffix keeps the names of such units apart."""
+        s = Subckt("unit_" + self.dut_name() + suffix, PORTS)
         rails = {"vsw": "vsw", "vss": "vss"}
         on = {"sel": "sel", "selb": "selb", **rails}
         off = {"sel": "selb", "selb": "sel", **rails}
@@ -61,7 +66,14 @@ class Unit:
             s.add("g", tg(cfg.switch.gate), {"a": "g", "b": "gi", **on})
             # Unselected: hold the gate at the source, so VGS = 0.
             s.add("clamp", tg(1), {"a": "gi", "b": self.source, **off})
+        first = len(s.instances)
         (self.drawn_dut if drawn else self.dut)(s)
+        if contact:
+            inner = {"d": "d_dut", self.source: "s_dut"}
+            s.instances[first:] = [replace(x, nets=tuple(inner.get(n, n) for n in x.nets))
+                                   for x in s.instances[first:]]
+            s.resistor("kd", "d", "d_dut", contact[0])
+            s.resistor("ks", "s_dut", self.source, contact[1])
         return s
 
 

@@ -6,44 +6,59 @@ import pytest
 
 kdb = pytest.importorskip("klayout.db")
 from muxts import array, config, spice
-from muxts.layout import LayoutError, core, devices, logic, reduce
+from muxts.layout import LayoutError, core, devices, logic
+from muxts.layout.wires import Net, Wires
 
 ROOT = Path(__file__).resolve().parent.parent
 needs_magic = pytest.mark.skipif(not (devices.MAGIC.exists() and devices.RCFILE.exists()),
                                  reason="Magic or the PDK is not installed")
 
 
-def conductance(path: Path, ports: list[str]) -> np.ndarray:
-    """Port conductance matrix of the resistors in a netlist."""
-    rs = [ln.split() for ln in path.read_text().splitlines() if ln.startswith("R")]
-    nodes = ports + sorted({n for r in rs for n in r[1:3]} - set(ports))
-    g = np.zeros((len(nodes),) * 2)
-    for _, a, b, r in rs:
-        i, j, s = nodes.index(a), nodes.index(b), 1 / float(r)
-        g[i, i] += s; g[j, j] += s; g[i, j] -= s; g[j, i] -= s
-    k = len(ports)
-    return g[:k, :k] - g[:k, k:] @ np.linalg.solve(g[k:, k:], g[k:, :k]) if len(nodes) > k else g
+def test_net_solver_against_hand_calculation():
+    """a and b reach p through 1 and 3 ohm. Equal currents: mean drop (0.5 + 1.5) / 2."""
+    n = Net([("p", "a", 1.0), ("p", "m", 1.0), ("m", "b", 2.0), ("m", "x", 5.0)], {"p", "a", "b"})
+    assert n.drop(["a", "b"], ["p"], ["a", "b"], ["p"]) == pytest.approx(1.0)
+    assert n.drop(["a"], ["b"], ["a"], ["p"]) == pytest.approx(1.0)      # p only senses
 
 
-def test_reduction_keeps_dc_behaviour_and_total_capacitance(tmp_path):
+def test_net_elimination_is_exact():
     rng = np.random.default_rng(1)
-    names = [f"d.n{i}" for i in range(40)]
-    lines = [".subckt t d.n0 b x"]
-    lines += [f"X{i} d.n{i} g s{i} b sky130_fd_pr__nfet_01v8 w=1 l=1" for i in range(3)]
-    k = 0
-    for i in range(39):
-        for j in {i + 1, int(rng.integers(i + 1, 40))}:
-            lines.append(f"R{k} {names[i]} {names[j]} {rng.uniform(1, 50):.5f}")
-            k += 1
-    lines += [f"C{i} {n} b 1.5f" for i, n in enumerate(names)] + [".ends"]
-    src, dst = tmp_path / "a.spice", tmp_path / "b.spice"
-    src.write_text("\n".join(lines))
-    info = reduce.reduce(src, dst, min_channels=3)
-    assert info["resistors"] < info["resistors_in"]
-    ports = names[:3]
-    assert np.allclose(conductance(src, ports), conductance(dst, ports), rtol=1e-4)
-    c = sum(float(ln.split()[3]) for ln in dst.read_text().splitlines() if ln.startswith("C"))
-    assert c == pytest.approx(40 * 1.5e-15)
+    links = [(f"n{i}", f"n{j}", float(rng.uniform(1, 50)))
+             for i in range(39) for j in {i + 1, int(rng.integers(i + 1, 40))}]
+    keep = {"n0", "n7", "n39"}
+    few, every = Net(links, keep), Net(links, {f"n{i}" for i in range(40)})
+    assert len(few.index) < 40 == len(every.index)
+    args = ["n0"], ["n39"], ["n7"], ["n39"]
+    assert few.drop(*args) == pytest.approx(every.drop(*args), rel=1e-6)
+
+
+def test_simulation_netlist_keeps_devices_and_capacitance(tmp_path):
+    fet = "sky130_fd_pr__nfet_01v8 w=1 l=1"
+    (tmp_path / "a").write_text("\n".join([
+        ".subckt t p g q b", f"X0 p.t0 g q b {fet}", f"X1 p.t1 g q b {fet}", "R0 p p.t0 1",
+        "R1 p.n1 p.t1 3", "C0 p.n1 b 1.5f", "C1 b p.t0 0.5f", "C2 p p.n1 9f", ".ends"]))
+    Wires(tmp_path / "a").simulation_netlist(tmp_path / "b")
+    assert (tmp_path / "b").read_text().splitlines() == [
+        ".subckt t p g q b", f"X0 p g q b {fet} m=2", "C0 b p 2e-15", ".ends"]
+
+
+def test_plate_capacitance_of_mim_is_not_counted_twice(tmp_path):
+    cap = "sky130_fd_pr__cap_mim_m3_1 l=20 w=10"
+    (tmp_path / "a").write_text("\n".join([
+        ".subckt t d s", f"X0 a_1# s {cap}", "X1 a_1# d sky130_fd_pr__res_generic_m3 w=1 l=1",
+        "C0 s a_1# 20f", ".ends"]))
+    Wires(tmp_path / "a").simulation_netlist(tmp_path / "b")
+    lines = (tmp_path / "b").read_text().splitlines()
+    assert float(lines[3].split()[3]) == pytest.approx(20e-15 - 84.03e-18 * 200)
+    assert lines[1:3] == [f"X0 a_1 s {cap}", "Rm1 a_1 d 1e-3"]
+
+
+def test_contact_resistance_is_placed_between_taps_and_device():
+    c = config.load(ROOT / "configs" / "default.yaml")
+    text = spice.render(array.array(c, contacts={6: (2.0, 3.0)}))
+    unit = text[text.index(".subckt unit_pfet_01v8_w7_l0p15_s6"):].split(".ends")[0]
+    assert "Rkd d d_dut 2" in unit and "Rks s_dut sfp 3" in unit
+    assert "Xdut d_dut gi s_dut s_dut" in unit
 
 
 def test_track_order_cycle_is_reported():
@@ -56,8 +71,8 @@ def test_track_order_cycle_is_reported():
 
 
 def test_drawn_netlist_has_no_ideal_resistors():
-    text = spice.render(array.array(config.load(ROOT / "configs" / "default.yaml"), drawn=True))
-    rs = [ln for ln in text.splitlines() if ln.startswith("R")]
+    c = config.parse({"units": [{"type": "short"}]})
+    rs = [ln for ln in spice.render(array.array(c, drawn=True)).splitlines() if ln.startswith("R")]
     assert len(rs) == 1 and "res_generic_m3" in rs[0]
 
 

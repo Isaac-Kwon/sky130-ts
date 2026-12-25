@@ -26,21 +26,35 @@ class Slot:
 
 
 def slots(cfg: Config) -> list[Slot]:
-    """Units fill slots in config order. Leftover slots become open spares."""
-    specs = list(cfg.units)
-    used = len(specs)
-    specs += [UnitSpec("open")] * (cfg.slots - used)
-    return [Slot(i, address(i, cfg.array.rows), units.make(u), i >= used)
-            for i, u in enumerate(specs)]
+    """Units fill the free slots in config order. Leftover slots become open spares."""
+    todo, out = list(cfg.units), []
+    for i in range(cfg.slots):
+        reserved = cfg.array.open_per_column and i % cfg.array.rows == 0
+        spare = not reserved and not todo
+        spec = UnitSpec("open") if reserved or spare else todo.pop(0)
+        out.append(Slot(i, address(i, cfg.array.rows), units.make(spec), spare))
+    return out
+
+
+def column_open(cfg: Config, slot: Slot) -> Slot:
+    """The open slot whose reading is subtracted for a slot. It has to sit in the same
+    column, because the column switch cuts off the leakage of all others."""
+    c = slot.index // cfg.array.rows
+    same = [s for s in slots(cfg) if s.index // cfg.array.rows == c and s.unit.spec.type == "open"]
+    if not same:
+        raise ValueError(f"column {c} has no open slot")
+    return same[0]
 
 
 def address_bits(cfg: Config) -> int:
     return bits_for(cfg.array.rows) + bits_for(cfg.array.cols)
 
 
-def array(cfg: Config, drawn: bool = False) -> Subckt:
+def array(cfg: Config, drawn: bool = False,
+          contacts: dict[int, tuple[float, float]] | None = None) -> Subckt:
     """The complete circuit. drawn=True gives the netlist that LVS compares with the
-    layout: buses are plain nets instead of resistor ladders."""
+    layout: buses are plain nets instead of resistor ladders. contacts gives, by slot, the
+    resistance between the sense taps and the device (see layout/wires.py)."""
     n = address_bits(cfg)
     addr = [f"a{i}" for i in range(n)]
     top = Subckt(cfg.name, tuple(addr + ["en"] + list(PADS) + ["vdd", "vsw", "vss"]))
@@ -74,7 +88,8 @@ def array(cfg: Config, drawn: bool = False) -> Subckt:
     for s in slots(cfg):
         i = s.index
         c, r = divmod(i, rows)
-        top.add(f"u{i}", s.unit.subckt(cfg, drawn), {
+        contact = (contacts or {}).get(i)
+        top.add(f"u{i}", s.unit.subckt(cfg, drawn, contact, f"_s{i}" if contact else ""), {
             "row": f"row{r}", "col": f"col{c}", "df": node("df", i), "sfn": node("sfn", i),
             "sfp": node("sfp", i), "ds": "ds", "ss": "ss", "g": "g",
             "vsw": "vsw", "vss": "vss"})

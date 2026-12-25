@@ -12,7 +12,7 @@ scripts/setup_pdk.sh ~/pdk                 # PDK 모델 (open_pdks 1.0.471, 해�
 export SKY130_NGSPICE=~/pdk/share/pdk/sky130A/libs.tech/ngspice
 
 python -m muxts characterize configs/default.yaml   # 새 소자나 스위치를 넣었을 때만
-python -m muxts build configs/default.yaml          # out/muxts16/ 생성, 시뮬레이터 불필요
+python -m muxts build configs/default.yaml          # out/muxts20/ 생성, 시뮬레이터 불필요
 python -m pytest                                    # T0
 python sim/run_all.py && python sim/report.py       # T1~T4, reports/summary.md
 python scripts/draw_floorplan.py configs/default.yaml reports/floorplan.png  # 플로어플랜 추정
@@ -25,8 +25,8 @@ scripts/setup_layout.sh ~/pdk              # Magic, Netgen과 PDK의 레이아�
 export PDK_ROOT=~/pdk/share/pdk MUXTS_MAGIC=~/pdk/magic/bin/magic MUXTS_NETGEN=~/pdk/netgen/bin/netgen
 python scripts/check_layout.py configs/array256.yaml              # GDS 생성, DRC, LVS
 python scripts/extract_layout.py configs/default.yaml             # 기생 추출
-python scripts/extract_layout.py configs/array256.yaml --columns 11 15
-python sim/postlayout.py out/muxts16/extract/muxts16.red.spice out/muxts256/extract/muxts256.red.spice
+python scripts/extract_layout.py configs/array256.yaml
+python sim/postlayout.py out/muxts20/extract out/muxts256/extract
 python scripts/draw_layout.py configs/array256.yaml out/muxts256/layout/muxts256.gds out/layout.png
 ```
 
@@ -41,6 +41,7 @@ GDS 파일은 이 레포에 두지 않습니다. `scripts/check_layout.py`로 �
 | 소자 크기, 종류, 배열 크기 변경 | `configs/*.yaml` |
 | W와 L 조합을 한 번에 배치 | 유닛에 `sweep: {w: [...], l: [...]}` |
 | 같은 소자를 여러 번 배치 | 유닛에 `repeat: n` |
+| open 칸 배치 변경 | `array.open_per_column` (기본 true: 열마다 0번 행이 open 칸) |
 | 스위치 강도 변경 | `switch.force` (칸마다), `switch.column` (열마다). 슬라이스 병렬 개수 |
 | 새 PDK 소자 모델 추가 | `muxts/primitives.py`의 표 |
 | 새 유닛 종류 추가 | `muxts/units.py`에 클래스 추가 후 `UNITS`에 등록, `config.py`의 `UNIT_TYPES`에 이름 추가 |
@@ -57,7 +58,7 @@ GDS 파일은 이 레포에 두지 않습니다. `scripts/check_layout.py`로 �
 | `decoder.py`, `array.py` | 디코더 생성, 주소 배정과 버스 연결 |
 | `characterize.py`, `headroom.py` | 스위치 Ron과 DUT 전류 측정, 헤드룸 판정 |
 | `build.py` | 출력 파일과 disclaimer 작성 |
-| `layout/` | 코어 GDS. `core.py`가 전체 조립, `switch.py`가 스위치, `logic.py`가 로직 배선, `dut.py`가 소자 배치, `verify.py`가 DRC와 LVS |
+| `layout/` | 코어 GDS. `core.py`가 전체 조립, `switch.py`가 스위치, `logic.py`가 로직 배선, `dut.py`가 소자 배치, `verify.py`가 DRC와 LVS, `wires.py`가 배선 저항 계산 |
 
 드레인 버스는 2단입니다. 가로 간선에서 열 스위치를 거쳐 선택한 열로만 이어지므로 다른 열의 누설이 패드로 오지 않습니다. 주소는 `열 << 행 비트 수 | 행`입니다.
 
@@ -91,10 +92,12 @@ T-gate의 Ron은 전원 중간 부근에서 가장 커집니다. `headroom.py`�
 ### 항상 적용되는 한계
 
 - sense 루프가 열리면 1.8 V DUT에 과전압이 걸릴 수 있습니다. 슬롯을 켜기 전에 SMU 전압 제한을 설정하세요.
-- 꺼진 슬롯들의 누설 합이 최소 측정 전류를 정합니다. open 슬롯 값을 빼세요. TT 기준으로 16칸은 27 °C 68 pA, 125 °C 34 nA이고, 256칸은 0.35 nA, 236 nA입니다. 수치는 `sim/report.py`가 만드는 `reports/summary.md`에 있습니다.
-- 작은 커패시턴스는 버스 기생에 묻힙니다. open 슬롯 값을 빼세요.
+- 꺼진 슬롯들의 누설 합이 최소 측정 전류를 정합니다. 반드시 **같은 열**의 open 슬롯 값을 빼세요. 다른 열의 누설은 열 스위치가 끊으므로 열마다 값이 다릅니다. 수치는 `sim/report.py`가 만드는 `reports/summary.md`에 있습니다.
+- 작은 커패시턴스는 버스 기생에 묻힙니다. 같은 열의 open 슬롯 값을 빼세요. 125 °C에서 약 0.5 pF보다 작은 커패시터는 1 MHz로 재세요. 256칸에서 100 kHz로 재면 누설 때문에 오차가 2 %를 넘습니다.
 - 주소는 `en`이 low일 때만 바꾸세요. high에서 바꾸면 두 DUT가 동시에 연결됩니다.
 - PMOS를 측정할 때 `sfn`은 0 V로 두세요.
 - NMOS 바디는 기판에 고정됩니다. `dnw: true`는 바디를 소스에 묶지만 deep n-well 다이오드는 모델링하지 않습니다.
 - `guard_ring`은 표시용입니다. 레이아웃은 FET과 저항에 항상 가드링을 그립니다.
+- sense 탭은 소자의 금속 1, 2에 붙습니다. PDK 소자 셀 안의 컨택과 local interconnect 저항은 측정값에 남습니다. 칸별 값은 `sim/postlayout.py`가 `reports/data/postlayout.json`에 적습니다.
+- open 슬롯을 빼고 1 µA 이상이면 추가 오차는 TT 27 °C, SS 125 °C, FF -40 °C에서 FET 1 %, 저항 0.5 % 이내입니다. SF 125 °C에서는 고저항이 가장 작은 전류에서 0.5 %를 넘습니다. 빼지 않으면 125 °C의 작은 전류는 수십 % 틀릴 수 있습니다.
 - 모든 결과는 SPICE 모델 기반입니다. 미스매치와 실리콘 검증은 포함하지 않습니다.

@@ -1,8 +1,10 @@
 """T0: checks that need no simulator."""
 import re
+import sys
 from dataclasses import replace
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from muxts import array, build, characterize, config, floorplan, headroom, spice, units
@@ -89,14 +91,16 @@ def test_decoder_logic_is_exhaustively_one_hot(rows, cols):
 
 @pytest.mark.parametrize("rows,cols", [(1, 1), (1, 5), (3, 5), (6, 1), (32, 16)])
 def test_odd_shapes(rows, cols):
-    c = parse(array={"rows": rows, "cols": cols})
+    c = parse(array={"rows": rows, "cols": cols, "open_per_column": rows > 1})
     spice.render(array.array(c))
     got = {address(i, rows) for i in range(rows * cols)}
     assert len(got) == rows * cols and max(got) < 2 ** (bits_for(rows) + bits_for(cols))
 
 
 def test_unused_slots_become_spares():
-    assert [s.spare for s in array.slots(parse())] == [False] + [True] * 15
+    s = array.slots(parse())
+    assert [x.index for x in s if x.unit.spec.type != "open"] == [1]
+    assert [x.index for x in s if not x.spare] == [0, 1, 4, 8, 12]
 
 
 def test_sweep_expands_to_all_combinations():
@@ -227,6 +231,26 @@ def test_floorplan_buses_clear_the_duts_and_the_modelled_resistance(cfg):
 def test_array256_layout_of_families():
     c = config.load(ROOT / "configs" / "array256.yaml")
     s = array.slots(c)
-    kinds = ["".join(sorted({x.unit.spec.type for x in s[k * 16:k * 16 + 16]})) for k in range(16)]
-    assert kinds == ["fet"] * 12 + ["res"] * 2 + ["cap", "openshort"]
-    assert len({x.unit.source for x in s[96:192]}) == 1 and s[96].unit.source == "sfp"
+    count = {t: sum(x.unit.spec.type == t for x in s) for t in ("fet", "res", "cap", "open")}
+    assert count == {"fet": 192, "res": 32, "cap": 16, "open": 16} and not any(x.spare for x in s)
+
+
+def test_every_column_has_its_own_open_slot():
+    c = config.load(ROOT / "configs" / "array256.yaml")
+    for x in array.slots(c):
+        o = array.column_open(c, x)
+        assert o.unit.spec.type == "open" and o.index // 16 == x.index // 16
+    d = parse(array={"rows": 4, "cols": 4, "open_per_column": False})
+    assert d.free_slots == 16 and array.slots(d)[0].unit.spec.type == "fet"
+    with pytest.raises(config.ConfigError, match="free"):
+        parse(array={"rows": 1, "cols": 4})
+
+
+def test_unsettled_leakage_points_are_dropped():
+    sys.path.insert(0, str(ROOT / "sim"))
+    import bench
+    v = np.arange(6) * 0.05
+    i = np.array([1.5e-8, 1.3e-8, 1.1e-8, -7.8e-5, 0.9e-8, 0.8e-8])
+    kept, n = bench.settled(np.c_[v, i])
+    assert n == 1 and list(kept[:, 0]) == [v[k] for k in (0, 1, 2, 4, 5)]
+    assert bench.settled(np.c_[v, np.abs(i[[0, 1, 2, 2, 4, 5]])])[1] == 0

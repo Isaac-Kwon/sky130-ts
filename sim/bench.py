@@ -13,10 +13,16 @@ from muxts.spice import Instance, Subckt, num, render
 # Default gmin (1e-12 S) would swamp the leakage currents of interest. KLU gives the
 # same answers as the default solver and is much faster on large arrays.
 OPTIONS = ".option gmin=1e-14 abstol=1e-15 reltol=1e-4 klu\n"
+# Current and capacitance comparisons also get 1 TOhm from every node to ground. Without it the floating
+# nodes of off slots keep sweeps of 256 slots from converging. It draws about 2 pA per
+# node, against the 1 uA from which errors are judged. The leakage test runs without it.
+SHUNT = ".option rshunt=1e12\n"
 
 
 # Extracted netlists to use in place of the generated one, by configuration name.
 EXTRACTED: dict[str, Path] = {}
+# Resistance between sense taps and device to put into the generated one, likewise.
+CONTACTS: dict[str, dict[int, tuple[float, float]]] = {}
 
 
 class Extracted(Subckt):
@@ -33,7 +39,7 @@ class Extracted(Subckt):
 
 def _top(cfg: Config) -> tuple[Subckt, str, list[str]]:
     path = EXTRACTED.get(cfg.name)
-    top = Extracted(path) if path else array.array(cfg)
+    top = Extracted(path) if path else array.array(cfg, contacts=CONTACTS.get(cfg.name))
     addr = [f"a{i}" for i in range(array.address_bits(cfg))]
     return top, f"Xdut {' '.join(top.ports)} {top.name}", addr
 
@@ -143,6 +149,7 @@ def compare_job(cfg: Config, vsw: float, slot: array.Slot, corner: str, temp: fl
     as a job of its own, with coarse times the step."""
     pmos = slot.unit.source == "sfp"
     deck, vs = _biased(cfg, vsw, pmos)
+    deck += "\n" + SHUNT
     sg, vdd = (-1 if pmos else 1), cfg.supplies.vdd
     ref = Subckt("bare", ("d", "gi", slot.unit.source, "vss"))
     slot.unit.dut(ref)
@@ -163,15 +170,25 @@ def compare_job(cfg: Config, vsw: float, slot: array.Slot, corner: str, temp: fl
     return dict(deck=deck, control="\n".join(ctl), corner=corner, temp=temp)
 
 
-def open_job(cfg: Config, vsw: float, pmos: bool, corner: str, temp: float) -> dict:
-    """The same drain sweep with an open slot selected: the leakage baseline a
-    real measurement would subtract."""
-    slot = next(x for x in array.slots(cfg) if x.unit.spec.type == "open")
+def open_job(cfg: Config, vsw: float, slot: array.Slot, pmos: bool, corner: str, temp: float) -> dict:
+    """The same drain sweep with the open slot of a column selected: the leakage
+    baseline a real measurement would subtract."""
     deck, vs = _biased(cfg, vsw, pmos)
+    deck += "\n" + SHUNT
     sg = -1 if pmos else 1
     end = vs + sg * (cfg.supplies.vdd + cfg.headroom.max_drop)
     ctl = _select(cfg, slot) + [f"dc Vdf {vs} {end} {sg * 0.05}", "wrdata open.data i(Vdf)"]
     return dict(deck=deck, control="\n".join(ctl), corner=corner, temp=temp)
+
+
+def settled(curve: np.ndarray) -> tuple[np.ndarray, int]:
+    """Drop isolated points of a leakage sweep that ngspice accepted before they settled.
+    Leakage changes slowly from one point to the next, so a point more than ten times above
+    both neighbours, and above 1 nA, is not physical. Returns the rest and how many went."""
+    i = np.abs(curve[:, 1])
+    near = np.maximum(np.r_[i[1], i[:-1]], np.r_[i[1:], i[-2]])
+    bad = i > np.maximum(10 * near, 1e-9)
+    return curve[~bad], int(bad.sum())
 
 
 def compare(cfg: Config, slot: array.Slot, res: dict, baseline: np.ndarray,
@@ -215,17 +232,18 @@ def vt_extrapolated(lin: np.ndarray, column: int) -> float:
 
 
 def cap_job(cfg: Config, vsw: float, corner: str, temp: float, freq: float = 1e5) -> dict:
-    """AC current into the drain force pad for each capacitor and each open slot,
+    """AC current into the drain force pad for each capacitor and the open slot of its column,
     and the same capacitor on ideal sources."""
     top, inst, addr = _top(cfg)
     deck = [render(top), OPTIONS, _supplies(cfg, vsw), inst, f"Ven en 0 {cfg.supplies.vdd}",
             "Vdf df 0 dc 0 ac 1\nVg g 0 0\nVsfn sfn 0 0\nVsfp sfp 0 0\nVss ss 0 0",
-            "Rds ds 0 1e12"]
+            "Rds ds 0 1e12", SHUNT]
     deck += [f"V{a} {a} 0 0" for a in addr]
-    ctl = []
-    for s in array.slots(cfg):
-        if s.unit.spec.type not in ("cap", "open"):
-            continue
+    ctl = ["save i(Vdf) " + " ".join(f"i(Vc{s.index})" for s in array.slots(cfg)
+                                     if s.unit.spec.type == "cap")]
+    caps = [s for s in array.slots(cfg) if s.unit.spec.type == "cap"]
+    opens = {(o := array.column_open(cfg, s)).index: o for s in caps}
+    for s in [*caps, *opens.values()]:
         i = s.index
         if s.unit.spec.type == "cap":
             sub = Subckt(f"direct{i}", ("d", "gi", s.unit.source, "vss"))
@@ -235,15 +253,17 @@ def cap_job(cfg: Config, vsw: float, corner: str, temp: float, freq: float = 1e5
                                   f"let cm{i} = -imag(i(Vdf))/(2*pi*{freq})", f"print cm{i}"]
         if s.unit.spec.type == "cap":
             ctl += [f"let cr{i} = -imag(i(Vc{i}))/(2*pi*{freq})", f"print cr{i}"]
+        ctl.append("destroy all")    # every analysis otherwise keeps all node voltages
     return dict(deck="\n".join(deck), control="\n".join(ctl), corner=corner, temp=temp)
 
 
 def cap_compare(cfg: Config, res: dict) -> tuple[float, list[dict]]:
     ss = array.slots(cfg)
-    base = next(res[f"cm{s.index}"] for s in ss if s.unit.spec.type == "open")
+    base = 0.0
     rows = []
     for s in ss:
         if s.unit.spec.type == "cap":
+            base = res[f"cm{array.column_open(cfg, s).index}"]
             cm, cr = res[f"cm{s.index}"] - base, res[f"cr{s.index}"]
             rows.append(dict(slot=s.index, label=s.label, c_mux=cm, c_direct=cr,
                              err=abs(cm / cr - 1)))

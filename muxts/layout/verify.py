@@ -16,6 +16,7 @@ from .devices import PDK_ROOT, run_magic
 NETGEN = Path(os.environ.get("MUXTS_NETGEN", "~/eda/tools/netgen/bin/netgen")).expanduser()
 SETUP = PDK_ROOT / "sky130A/libs.tech/netgen/sky130A_setup.tcl"
 
+SUPPLIES = ("vss", "vsw", "vdd")   # kept ideal, they take most of the time
 NEAR_ZERO = 100    # milliohm; Magic crashes at 10
 
 LOAD = """gds read {gds}
@@ -53,38 +54,54 @@ puts "TOTAL [drc list count total]"
     return rules
 
 
-def _metal_tech(work: Path) -> Path:
+def _metal_tech(work: Path, local: bool) -> Path:
     """Copy of the Magic technology in which source/drain diffusion and its contacts
-    have almost no resistance.
+    have almost no resistance, and likewise poly contacts, whose resistance the PDK's resistor
+    models contain as rcon.
 
     Magic ties each transistor to one point of its diffusion. With the real sheet
     resistance (over 100 ohm per square) a wide device then seems to have tens of ohm in
     series that the real one, contacted along its whole width, does not have. This copy
-    keeps everything from local interconnect upwards."""
+    keeps everything from local interconnect upwards. With local=False local interconnect and
+    its contacts to metal 1 are taken out as well: what is left is the wiring that this
+    generator draws, without the contacts inside the PDK's device cells."""
     src = (PDK_ROOT / "sky130A/libs.tech/magic/sky130A.tech").read_text()
-    pat = r"^(\s*(?:resist\s+\(\*(?:mv)?[np]diff|contact\s+(?:mv)?[np]d(?:c|ic),)[^\n]*?\s)\d+[ \t]*$"
+    pat = r"^(\s*(?:resist\s+\(\*(?:mv)?[np]diff|contact\s+(?:(?:mv)?[np]d(?:c|ic)|pc),)[^\n]*?\s)\d+[ \t]*$"
     text, n = re.subn(pat, rf"\g<1>{NEAR_ZERO}", src, flags=re.M)
     if n < 24:
         raise LayoutError(f"only {n} diffusion entries found in the Magic technology")
+    if not local:
+        text, n = re.subn(r"^(\s*(?:resist\s+\(allli\)/locali|contact\s+mcon)\s+)\d+[ \t]*$",
+                          rf"\g<1>{NEAR_ZERO}", text, flags=re.M)
+        if n < 2:
+            raise LayoutError("local interconnect not found in the Magic technology")
     out = work / "sky130A.tech"          # the file name must match the technology name
     out.write_text(text)
     return out
 
 
-def extract(gds: Path, top: str, work: Path, resistance: bool = False, tolerance: int = 10) -> Path:
-    """Netlist for LVS, or with resistance=True one with parasitic R and C."""
+def extract(gds: Path, top: str, work: Path, resistance: bool = False, tolerance: int = 10,
+            local: bool = True) -> Path:
+    """Netlist for LVS, or with resistance=True one with parasitic R. The latter
+    comes with a second one, TOP.c.spice, without R but with the capacitance between nets:
+    next to resistors Magic writes all capacitance to ground.
+    local: see _metal_tech."""
     work.mkdir(parents=True, exist_ok=True)
     out = work / f"{top}.{'rc' if resistance else 'lvs'}.spice"
     s = _load(gds, top, True)
     if resistance:
-        s = f"tech load {_metal_tech(work).resolve()} -noprompt -override\n" + s
+        s = f"tech load {_metal_tech(work, local).resolve()} -noprompt -override\n" + s
         s += f"""extract all
 ext2sim labels on
 ext2sim
 extresist tolerance {tolerance}
+extresist ignore {" ".join(SUPPLIES)}
 extresist all
 ext2spice lvs
-ext2spice cthresh 0.05
+ext2spice cthresh 0.01
+ext2spice extresist off
+ext2spice -o {(work / f"{top}.c.spice").resolve()}
+ext2spice cthresh infinite
 ext2spice extresist on
 """
     else:

@@ -50,6 +50,8 @@ class ArrayShape:
     cols: int = 4
     r_trunk: float = 0.3    # ohm per column pitch on the horizontal force trunks
     r_col: float = 0.6      # ohm per row pitch on the vertical force buses
+    open_per_column: bool = True  # row 0 of every column is an open slot, the baseline
+                                  # for that column's own leakage and capacitance
 
 
 @dataclass(frozen=True)
@@ -95,6 +97,11 @@ class Config:
     @property
     def slots(self) -> int:
         return self.array.rows * self.array.cols
+
+    @property
+    def free_slots(self) -> int:
+        """Slots left for the units list."""
+        return self.slots - (self.array.cols if self.array.open_per_column else 0)
 
     @property
     def r_bus_max(self) -> float:
@@ -181,8 +188,9 @@ def validate(cfg: Config) -> None:
         raise ConfigError("switch: every switch needs at least 1 slice")
     if not cfg.units:
         raise ConfigError("units: the list is empty")
-    if len(cfg.units) > cfg.slots:
-        raise ConfigError(f"units: {len(cfg.units)} units do not fit in {cfg.slots} slots")
+    if len(cfg.units) > cfg.free_slots:
+        raise ConfigError(f"units: {len(cfg.units)} units do not fit in the {cfg.free_slots} free "
+                          f"slots of {cfg.slots}")
     try:
         n = prim.check_fet(sl.nmos, sl.wn, sl.l)
         p = prim.check_fet(sl.pmos, sl.wp, sl.l)

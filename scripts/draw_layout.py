@@ -23,7 +23,7 @@ from muxts.layout.switch import frame_for  # noqa: E402
 
 plt.rcParams["font.family"] = ["NanumGothic", "DejaVu Sans"]
 plt.rcParams["axes.unicode_minus"] = False
-STYLE = [("nwell", "#e3ddd0", "N-well"), ("diff", "#4f9d5d", "확산"), ("poly", "#c8413b", "폴리"),
+STYLE = [("nwell", "#e3ddd0", "N-well"), ("diff", "#4f9d5d", "Diffusion"), ("poly", "#c8413b", "Poly"),
          ("m1", "#4a7fd6", "M1"), ("m2", "#b45fc4", "M2"), ("m3", "#2aa7a0", "M3"),
          ("capm", "#5b3f8c", "MiM"), ("m4", "#e8a33d", "M4"), ("m5", "#8c8a3a", "M5")]
 
@@ -81,9 +81,9 @@ def main() -> int:
         q.tick_params(labelsize=8)
     ax.add_patch(Rectangle((zoom.left, zoom.bottom), zoom.width(), zoom.height(), fill=False,
                            ec="#c8413b", lw=1.6))
-    ax.set_title(f"{cfg.name} 코어: {cfg.slots}칸, {full.width():.0f} × {full.height():.0f} µm "
-                 "(GDS에서 그림, 빨간 칸을 아래에 확대)", loc="left", fontsize=11)
-    bx.set_title(f"{s.index}번 칸 ({s.label}). 왼쪽부터 선택 로직, 스위치, 소자. M4와 M5는 가림",
+    ax.set_title(f"{cfg.name} core: {cfg.slots} slots, {full.width():.0f} × {full.height():.0f} µm "
+                 "(drawn from the GDS, red slot enlarged below)", loc="left", fontsize=11)
+    bx.set_title(f"Slot {s.index} ({s.label}). Left to right: select logic, switches, device. M4 and M5 hidden",
                  loc="left", fontsize=11)
     fig.legend(handles=[Patch(color=c, label=n) for _, c, n in STYLE], loc="outside lower center",
                ncols=len(STYLE), frameon=False, fontsize=9)

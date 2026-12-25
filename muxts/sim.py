@@ -38,11 +38,13 @@ def run(deck: str, control: str, corner: str = "tt", temp: float = 27,
         deck, ".control", "set wr_singlescale", "set numdgt=9",
         control, "quit", ".endc", ".end", ""])
     with tempfile.TemporaryDirectory(prefix="muxts_") as d:
-        Path(d, ".spiceinit").write_text("set ngbehavior=hsa\nset ng_nomodcheck\n")
+        Path(d, ".spiceinit").write_text("set ngbehavior=hsa\nset ng_nomodcheck\nset num_threads=1\n")
         Path(d, "deck.sp").write_text(text)
         p = subprocess.run(["ngspice", "-b", "deck.sp"], cwd=d, text=True,
                            capture_output=True, timeout=timeout)
         log = p.stdout + p.stderr
+        if p.returncode < 0:
+            raise SimError(f"ngspice was killed by signal {-p.returncode}")
         bad = [ln for ln in log.splitlines() if _BAD.search(ln)]
         if bad:
             raise SimError("\n".join(bad[:10]))

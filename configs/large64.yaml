@@ -1,14 +1,13 @@
-# 8 x 8 array filled by sweeps: 24 NMOS + 24 PMOS + 8 resistors + 4 capacitors.
+# 8 x 8 array filled by sweeps: 20 NMOS + 20 PMOS + 8 resistors + 4 capacitors.
 name: muxts64
 array: {rows: 8, cols: 8}
 units:
   - type: fet
     model: nfet_01v8
-    sweep: {w: [0.42, 1, 2, 5], l: [0.15, 0.18, 0.25, 0.5, 1, 2]}
+    sweep: {w: [0.42, 1, 2, 5], l: [0.15, 0.18, 0.25, 0.5, 1]}
   - type: fet
     model: pfet_01v8
-    sweep: {w: [0.42, 1, 2, 5], l: [0.15, 0.18, 0.25, 0.5, 1, 2]}
+    sweep: {w: [0.42, 1, 2, 5], l: [0.15, 0.18, 0.25, 0.5, 1]}
   - {type: res, sweep: {model: [res_high_po_0p35, res_xhigh_po_0p35], l: [10, 20, 40, 80]}}
   - {type: cap, model: cap_mim_m3_1, l: 20, sweep: {w: [5, 10, 20, 30]}}
-  - {type: open}
   - {type: short}

@@ -1,11 +1,10 @@
-# 2 x 4 array: shape and content change by configuration only.
-name: muxts8
-array: {rows: 2, cols: 4}
+# 3 x 4 array: shape and content change by configuration only.
+name: muxts12
+array: {rows: 3, cols: 4}
 units:
   - {type: fet, model: nfet_01v8_lvt, w: 5, l: 0.15}
   - {type: fet, model: pfet_01v8_lvt, w: 5, l: 0.35}
   - {type: fet, model: nfet_01v8, w: 4, l: 0.15, nf: 2, dnw: true}
   - {type: res, model: res_high_po_0p69, l: 20}
   - {type: cap, model: cap_mim_m3_2, w: 25, l: 25}
-  - {type: open}
   - {type: short}

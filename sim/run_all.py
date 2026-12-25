@@ -1,6 +1,6 @@
 """Run the testbenches and save raw results as JSON in reports/data.
 
-usage: python sim/run_all.py [t1] [t2] [t3] [t3big] [t4]     (default: all)
+usage: python sim/run_all.py [t1] [t2] [t3] [t3big] [t3bigcap] [t4]     (default: all)
 Then:  python sim/report.py
 """
 from __future__ import annotations
@@ -23,6 +23,8 @@ DATA = ROOT / "reports" / "data"
 CASES = (("tt", 27, 5.0, 1.8), ("ss", 125, 4.5, 1.62), ("ff", -40, 5.5, 1.98))
 # Hardest case for the 1.8 V to 5 V level shifter: weak 1.8 V drive, strong pull-up supply.
 SHIFT_CASES = (("ss", -40, 5.5, 1.62), ("sf", -40, 5.5, 1.62), ("fs", -40, 5.5, 1.62))
+# At high temperature the leakage is largest with fast PMOS and slow NMOS.
+DC_CASES = CASES + (("sf", 125, 4.5, 1.62),)
 LV = SwitchSlice(5.0, 10.0, 0.15, "nfet_01v8", "pfet_01v8")
 
 
@@ -39,7 +41,7 @@ def t1() -> dict:
 
 
 def t2() -> dict:
-    d, s, l = cfg("default"), cfg("small8"), cfg("large64")
+    d, s, l = cfg("default"), cfg("small12"), cfg("large64")
     runs = [(l, CASES[0], False, False), (d, CASES[0], True, False)]
     runs += [(d, c, False, False) for c in CASES]
     runs += [(s, c, False, False) for c in CASES + SHIFT_CASES]
@@ -60,10 +62,10 @@ def t2() -> dict:
 
 def far_slots(c) -> list:
     """The hardest slots of a large array: the strongest FET of each polarity and the
-    lowest resistor, each in its last (farthest) copy, plus the first slot."""
+    lowest resistor, each in its last (farthest) copy, plus the first device."""
     ss = array.slots(c)
     fets = [s for s in ss if s.unit.spec.type == "fet"]
-    out = [ss[0]]
+    out = [next(s for s in ss if s.unit.has_gate)]
     for bus in ("sfn", "sfp"):
         out.append(max((s for s in fets if s.unit.source == bus),
                        key=lambda s: (s.unit.spec.w / s.unit.spec.l, s.index)))
@@ -79,10 +81,19 @@ def t3() -> dict:
 
 def t3big() -> dict:
     big = cfg("array256")
-    return _t3(big, far_slots(big), coarse=2)
+    return _t3(big, far_slots(big), coarse=2, caps=False)
 
 
-def _t3(d, duts, coarse: int = 1, cases=CASES, caps: bool = True) -> dict:
+def t3bigcap() -> dict:
+    """At 125 °C leakage couples the off capacitors to the bus, less so at 1 MHz."""
+    big = cfg("array256")
+    runs = [(case, f) for f in (1e5, 1e6) for case in CASES]
+    res = sim.run_many([bench.cap_job(big, vsw, c, t, f) for (c, t, vsw, _), f in runs])
+    return {"cap": [dict(case=case, freq=f, open=o, rows=x) for (case, f), r in zip(runs, res)
+                    for o, x in [bench.cap_compare(big, r)]]}
+
+
+def _t3(d, duts, coarse: int = 1, cases=DC_CASES, caps: bool = True) -> dict:
     runs = [(case, s) for case in cases for s in duts]
     jobs = [(k, name) for k, (_, s) in enumerate(runs)
             for name in (("lin", "sat", "out") if s.unit.has_gate else ("out",))]
@@ -91,12 +102,18 @@ def _t3(d, duts, coarse: int = 1, cases=CASES, caps: bool = True) -> dict:
                          for k, name in jobs])
     for (k, _), r in zip(jobs, done):
         res[k].update(r)
-    base = [(case, bus) for case in cases for bus in dict.fromkeys(s.unit.source for s in duts)]
+    ref = {s.index: array.column_open(d, s) for s in duts}
+    col = {k: o.index for k, o in ref.items()}
+    base = {(case, s.unit.source, col[s.index]): ref[s.index] for case in cases for s in duts}
     opens = dict(zip(base, sim.run_many(
-        [bench.open_job(d, vsw, bus == "sfp", c, t) for (c, t, vsw, _), bus in base])))
+        [bench.open_job(d, vsw, o, bus == "sfp", c, t) for ((c, t, vsw, _), bus, _), o in base.items()])))
+    dropped = 0
+    for k, r in opens.items():
+        opens[k]["open"], n = bench.settled(r["open"])
+        dropped += n
     rows = []
     for (case, s), r in zip(runs, res):
-        row = dict(case=case, **bench.compare(d, s, r, opens[case, s.unit.source]["open"],
+        row = dict(case=case, **bench.compare(d, s, r, opens[case, s.unit.source, col[s.index]]["open"],
                                               step=0.05 * coarse))
         if "lin" in r:
             row["vt_mux"], row["vt_bare"] = (bench.vt_extrapolated(r["lin"], k) for k in (1, 2))
@@ -104,7 +121,7 @@ def _t3(d, duts, coarse: int = 1, cases=CASES, caps: bool = True) -> dict:
             row["curves"] = {k: r[k].tolist() for k in ("lin", "sat", "out") if k in r}
         rows.append(row)
     ac = sim.run_many([bench.cap_job(d, vsw, c, t) for c, t, vsw, _ in cases]) if caps else []
-    return {"dc": rows, "cap": [dict(case=case, open=o, rows=x) for case, r in zip(cases, ac)
+    return {"dc": rows, "unsettled": dropped, "points": sum(len(r["open"]) for r in opens.values()) + dropped, "cap": [dict(case=case, open=o, rows=x) for case, r in zip(cases, ac)
                                 for o, x in [bench.cap_compare(d, r)]]}
 
 
@@ -118,7 +135,7 @@ def t4() -> dict:
 
 if __name__ == "__main__":
     DATA.mkdir(parents=True, exist_ok=True)
-    for name in sys.argv[1:] or ("t1", "t2", "t3", "t3big", "t4"):
+    for name in sys.argv[1:] or ("t1", "t2", "t3", "t3big", "t3bigcap", "t4"):
         start = time.time()
         (DATA / f"{name}.json").write_text(json.dumps(globals()[name](), indent=1) + "\n")
         print(f"{name}: {time.time() - start:.0f} s", flush=True)
