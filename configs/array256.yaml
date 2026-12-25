@@ -1,0 +1,23 @@
+# 16 x 16 array, one device family per group of columns. Every size is placed four
+# times to show device-to-device spread. The last 4 slots are left as open spares.
+name: muxts256
+array: {rows: 16, cols: 16}
+units:
+  - type: fet            # columns 0 to 5
+    model: nfet_01v8
+    sweep: {w: [0.42, 1, 2, 5], l: [0.15, 0.18, 0.25, 0.5, 1, 2]}
+    repeat: 4
+  - type: fet            # columns 6 to 11
+    model: pfet_01v8
+    sweep: {w: [0.42, 1, 2, 5], l: [0.15, 0.18, 0.25, 0.5, 1, 2]}
+    repeat: 4
+  - type: res            # columns 12 and 13
+    sweep: {model: [res_high_po_0p35, res_xhigh_po_0p35], l: [10, 20, 40, 80]}
+    repeat: 4
+  - type: cap            # column 14
+    model: cap_mim_m3_1
+    l: 20
+    sweep: {w: [5, 10, 20, 30]}
+    repeat: 4
+  - {type: open, repeat: 8}   # column 15
+  - {type: short, repeat: 4}

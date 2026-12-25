@@ -1,0 +1,24 @@
+# 16-slot array. FET sizes match the PDK's e-test devices so that extracted
+# Vt can be compared with the documented values.
+name: muxts16
+supplies: {vsw: 5.0, vsw_tol: 0.1, vdd: 1.8, vsp: 2.8}
+slice:    {wn: 5.0, wp: 10.0, l: 0.5}
+switch:   {force: 16, column: 32, sense: 1, gate: 1}
+array:    {rows: 4, cols: 4, r_trunk: 0.3, r_col: 0.6}
+headroom: {max_drop: 0.5, pad_margin: 0.1}
+units:
+  - {type: fet, model: nfet_01v8, w: 7,    l: 0.15}
+  - {type: fet, model: nfet_01v8, w: 7,    l: 8}
+  - {type: fet, model: nfet_01v8, w: 0.42, l: 0.15}
+  - {type: fet, model: nfet_01v8, w: 0.42, l: 1}
+  - {type: fet, model: pfet_01v8, w: 7,    l: 0.15}
+  - {type: fet, model: pfet_01v8, w: 7,    l: 8}
+  - {type: fet, model: pfet_01v8, w: 0.42, l: 0.15}
+  - {type: fet, model: pfet_01v8, w: 0.42, l: 8}
+  - {type: res, model: res_high_po_0p35,  l: 10}
+  - {type: res, model: res_xhigh_po_0p35, l: 10}
+  - {type: res, model: res_high_po_1p41,  l: 20}
+  - {type: cap, model: cap_mim_m3_1, w: 20, l: 20}
+  - {type: cap, model: cap_mim_m3_1, w: 20, l: 20, m: 4}
+  - {type: open}
+  - {type: short}

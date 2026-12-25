@@ -1,0 +1,14 @@
+# Layout streams are never committed; build them with scripts/check_layout.py
+*.gds
+*.gds.gz
+*.oas
+
+# Generated outputs
+/out/
+/reports/
+
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
