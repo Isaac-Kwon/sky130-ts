@@ -1,96 +1,100 @@
-# muxts: SKY130 먹스 선택형 테스트 구조 생성기
+# muxts: SKY130 multiplexed test structure generator
 
-NMOS, PMOS, 저항, 커패시터를 공용 패드로 하나씩 골라 측정하는 테스트 구조의 SPICE 넷리스트와 코어 GDS를 설정 파일에서 생성합니다. GDS에는 패드, ESD, 밀도 채움이 없으므로 그대로 제출할 수 없습니다.
+English | [한국어](README.ko.md)
 
-## 사용법
+Generates the SPICE netlist and core GDS of a test structure from a configuration file. NMOS, PMOS, resistor and capacitor devices are selected one at a time and measured through shared pads. The GDS has no pads, ESD protection or density fill, so it cannot be submitted for fabrication as is.
+
+## Usage
 
 ```sh
-pip install -r requirements.txt            # ngspice 42도 필요합니다
-scripts/setup_pdk.sh ~/pdk                 # PDK 모델 (open_pdks 1.0.471, 해시 확인)
+pip install -r requirements.txt            # ngspice 42 is also required
+scripts/setup_pdk.sh ~/pdk                 # PDK models (open_pdks 1.0.471, hash checked)
 export SKY130_NGSPICE=~/pdk/share/pdk/sky130A/libs.tech/ngspice
 
-python -m muxts characterize configs/default.yaml   # 새 소자나 스위치를 넣었을 때만
-python -m muxts build configs/default.yaml          # out/muxts16/ 생성, 시뮬레이터 불필요
+python -m muxts characterize configs/default.yaml   # only after adding a new device or switch
+python -m muxts build configs/default.yaml          # writes out/muxts16/, no simulator needed
 python -m pytest                                    # T0
-python sim/run_all.py && python sim/report.py       # T1~T4, reports/summary.md
-python scripts/draw_floorplan.py configs/default.yaml reports/floorplan.png  # 플로어플랜 추정
+python sim/run_all.py && python sim/report.py       # T1 to T4, reports/summary.md
+python scripts/draw_floorplan.py configs/default.yaml reports/floorplan.png  # floorplan estimate
 ```
 
-레이아웃까지 만들려면 다음을 더 실행합니다.
+To produce the layout as well:
 
 ```sh
-scripts/setup_layout.sh ~/pdk              # Magic, Netgen과 PDK의 레이아웃 파일 (해시 확인)
+scripts/setup_layout.sh ~/pdk              # Magic, Netgen and the PDK layout files (hash checked)
 export PDK_ROOT=~/pdk/share/pdk MUXTS_MAGIC=~/pdk/magic/bin/magic MUXTS_NETGEN=~/pdk/netgen/bin/netgen
-python scripts/check_layout.py configs/array256.yaml              # GDS 생성, DRC, LVS
-python scripts/extract_layout.py configs/default.yaml             # 기생 추출
+python scripts/check_layout.py configs/array256.yaml              # write the GDS, run DRC and LVS
+python scripts/extract_layout.py configs/default.yaml             # parasitic extraction
 python scripts/extract_layout.py configs/array256.yaml --columns 11 15
 python sim/postlayout.py out/muxts16/extract/muxts16.red.spice out/muxts256/extract/muxts256.red.spice
 python scripts/draw_layout.py configs/array256.yaml out/muxts256/layout/muxts256.gds out/layout.png
 ```
 
-`build`는 넷리스트(`.spice`), 주소표(`address_map.csv`), 한계표(`limits.md`)를 만듭니다.
+`build` writes the netlist (`.spice`), the address map (`address_map.csv`) and the table of limits (`limits.md`).
 
-## 바꾸는 방법
+GDS files are not kept in this repository. `scripts/check_layout.py` generates them.
 
-| 하고 싶은 일 | 고칠 곳 |
+## Making changes
+
+| To do this | Edit |
 |---|---|
-| 소자 크기, 종류, 배열 크기 변경 | `configs/*.yaml` |
-| W와 L 조합을 한 번에 배치 | 유닛에 `sweep: {w: [...], l: [...]}` |
-| 같은 소자를 여러 번 배치 | 유닛에 `repeat: n` |
-| 스위치 강도 변경 | `switch.force` (칸마다), `switch.column` (열마다). 슬라이스 병렬 개수 |
-| 새 PDK 소자 모델 추가 | `muxts/primitives.py`의 표 |
-| 새 유닛 종류 추가 | `muxts/units.py`에 클래스 추가 후 `UNITS`에 등록, `config.py`의 `UNIT_TYPES`에 이름 추가 |
+| Change device sizes, device types or array size | `configs/*.yaml` |
+| Place many W and L combinations at once | `sweep: {w: [...], l: [...]}` on a unit |
+| Place the same device several times | `repeat: n` on a unit |
+| Change switch strength | `switch.force` (per slot) and `switch.column` (per column), the number of parallel slices |
+| Add a PDK device model | The table in `muxts/primitives.py` |
+| Add a new kind of unit | Add a class in `muxts/units.py`, register it in `UNITS`, and add its name to `UNIT_TYPES` in `config.py` |
 
-디코더와 배열 코드는 어느 경우에도 고치지 않습니다. 로직 레이아웃은 넷리스트에서 자동으로 그리므로 따로 고칠 필요가 없습니다. 새 유닛 종류를 GDS로 그리려면 `layout/dut.py`에도 추가해야 합니다.
+None of these require changes to the decoder or array code. The logic layout is drawn from the netlist automatically, so it needs no edits either. To draw a new kind of unit in the GDS, also add it to `layout/dut.py`.
 
-## 구조
+## Structure
 
-| 파일 | 역할 |
+| File | Role |
 |---|---|
-| `primitives.py` | PDK 모델명, 크기 범위, 전압 한계를 아는 유일한 곳 |
-| `cells.py` | INV, NAND, T-gate, 레벨시프터 |
-| `units.py` | 테스트 유닛. 모두 같은 포트를 씀 |
-| `decoder.py`, `array.py` | 디코더 생성, 주소 배정과 버스 연결 |
-| `characterize.py`, `headroom.py` | 스위치 Ron과 DUT 전류 측정, 헤드룸 판정 |
-| `build.py` | 출력 파일과 disclaimer 작성 |
-| `layout/` | 코어 GDS. `core.py`가 전체 조립, `switch.py`가 스위치, `logic.py`가 로직 배선, `dut.py`가 소자 배치, `verify.py`가 DRC와 LVS |
+| `primitives.py` | The only place that knows PDK model names, size ranges and voltage limits |
+| `cells.py` | INV, NAND, T-gate, level shifter |
+| `units.py` | Test units, all with the same ports |
+| `decoder.py`, `array.py` | Decoder generation, address assignment and bus connections |
+| `characterize.py`, `headroom.py` | Switch Ron and DUT current characterization, headroom verdicts |
+| `build.py` | Writes the output files and disclaimers |
+| `layout/` | Core GDS. `core.py` assembles the core, `switch.py` draws switches, `logic.py` routes logic, `dut.py` places devices, `verify.py` runs DRC and LVS |
 
-드레인 버스는 2단입니다. 가로 간선에서 열 스위치를 거쳐 선택한 열로만 이어지므로 다른 열의 누설이 패드로 오지 않습니다. 주소는 `열 << 행 비트 수 | 행`입니다.
+The drain bus has two stages. The horizontal trunk connects only to the selected column through a column switch, so leakage from the other columns does not reach the pad. An address is `column << number of row bits | row`.
 
-### 레이아웃이 그리지 않는 것
+### What the layout does not draw
 
-`dnw`, `nf`나 `m`이 1이 아닌 FET, `m`이 1이 아닌 저항, `cap_mim_m3_2`, 한 줄 높이를 넘는 소자는 오류로 멈춥니다.
+These stop with an error: `dnw`, FETs with `nf` or `m` other than 1, resistors with `m` other than 1, `cap_mim_m3_2`, and devices taller than one row.
 
-### 패드
+### Pads
 
-| 패드 | 용도 |
+| Pad | Purpose |
 |---|---|
-| `df`, `ds` | 드레인 force, sense |
-| `g` | 게이트 |
-| `sfn` | NMOS, 저항, 커패시터의 소스 force. 스위치 없이 직결 |
-| `sfp` | PMOS의 소스와 N-well force. 스위치 없이 직결 |
-| `ss` | 소스 sense |
-| `a*`, `en` | 주소와 enable (1.8 V) |
-| `vdd`, `vsw`, `vss` | 1.8 V, 5 V, 접지 |
+| `df`, `ds` | Drain force and sense |
+| `g` | Gate |
+| `sfn` | Source force for NMOS, resistors and capacitors. Connected directly, without a switch |
+| `sfp` | Source and N-well force for PMOS. Connected directly, without a switch |
+| `ss` | Source sense |
+| `a*`, `en` | Address and enable (1.8 V) |
+| `vdd`, `vsw`, `vss` | 1.8 V, 5 V, ground |
 
-`sfn`과 `sfp`는 반드시 분리합니다. PMOS는 소스를 2.8 V로 올려 측정하는데, 버스를 합치면 꺼져 있는 1.8 V NMOS의 게이트와 소스 사이에 2.8 V가 걸립니다.
+`sfn` and `sfp` must stay separate. PMOS devices are measured with the source raised to 2.8 V. On a merged bus, that would put 2.8 V between gate and source of the unselected 1.8 V NMOS devices.
 
-## 헤드룸과 disclaimer
+## Headroom and disclaimers
 
-T-gate의 Ron은 전원 중간 부근에서 가장 커집니다. `headroom.py`는 5개 코너, 3개 온도, VSW ±10% 중 가장 나쁜 Ron으로 유닛마다 필요한 패드 전압을 계산합니다.
+The Ron of a T-gate peaks near the middle of its supply range. For each unit, `headroom.py` computes the pad voltage needed with the worst Ron over 5 corners, 3 temperatures and VSW ±10%.
 
-- **PASS**: DUT 전 구간에서 force 스위치 강하가 `max_drop` 이내이고 패드가 전원 범위 안에 있습니다.
-- 소스 버스 배선 때문에 소스가 움직이는 양도 `max_source_lift`(0.1 V)로 제한합니다.
-- 저항은 PDK 전류 밀도 한계(500 µA/µm)도 함께 확인합니다.
-- **LIMITED**: 허용 전류와 사용 가능한 전압 범위를 넷리스트 헤더, 주소표, 한계표에 적습니다. 유닛에 `waiver: "사유"`가 없으면 빌드가 실패합니다.
+- **PASS**: the force switch drop stays within `max_drop` over the whole DUT range, and the pads stay within the supply range.
+- The source shift caused by source bus wiring is limited to `max_source_lift` (0.1 V).
+- Resistors are also checked against the PDK current density limit (500 µA/µm).
+- **LIMITED**: the allowed current and usable voltage range are written to the netlist header, the address map and the table of limits. The build fails unless the unit has a `waiver: "reason"`.
 
-### 항상 적용되는 한계
+### Limits that always apply
 
-- sense 루프가 열리면 1.8 V DUT에 과전압이 걸릴 수 있습니다. 슬롯을 켜기 전에 SMU 전압 제한을 설정하세요.
-- 꺼진 슬롯들의 누설 합이 최소 측정 전류를 정합니다. open 슬롯 값을 빼세요. TT 기준으로 16칸은 27 °C 68 pA, 125 °C 34 nA이고, 256칸은 0.35 nA, 236 nA입니다. 수치는 `reports/summary.md`에 있습니다.
-- 작은 커패시턴스는 버스 기생에 묻힙니다. open 슬롯 값을 빼세요.
-- 주소는 `en`이 low일 때만 바꾸세요. high에서 바꾸면 두 DUT가 동시에 연결됩니다.
-- PMOS를 측정할 때 `sfn`은 0 V로 두세요.
-- NMOS 바디는 기판에 고정됩니다. `dnw: true`는 바디를 소스에 묶지만 deep n-well 다이오드는 모델링하지 않습니다.
-- `guard_ring`은 표시용입니다. 레이아웃은 FET과 저항에 항상 가드링을 그립니다.
-- 모든 결과는 SPICE 모델 기반입니다. 미스매치와 실리콘 검증은 포함하지 않습니다.
+- If the sense loop opens, a 1.8 V DUT can be overstressed. Set the SMU voltage compliance before enabling a slot.
+- The total leakage of the unselected slots sets the smallest measurable current. Subtract the open slot reading. At TT, 16 slots leak 68 pA at 27 °C and 34 nA at 125 °C, and 256 slots leak 0.35 nA and 236 nA. The figures are in `reports/summary.md`, which `sim/report.py` generates.
+- Small capacitances are buried in bus parasitics. Subtract the open slot reading.
+- Change the address only while `en` is low. Changing it while `en` is high connects two DUTs at once.
+- Keep `sfn` at 0 V when measuring PMOS devices.
+- NMOS bodies are tied to the substrate. `dnw: true` ties the body to the source, but the deep n-well diodes are not modeled.
+- `guard_ring` is only a label. The layout always draws guard rings around FETs and resistors.
+- All results come from SPICE models. Mismatch and silicon verification are not included.
