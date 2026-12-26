@@ -1,0 +1,24 @@
+# 64 slots, 8 x 8: every device once; no FET with L = 0.18 um; bus entry counts more here. The arrangement checks itself, see array256.yaml.
+name: muxts64
+array: {rows: 8, cols: 8, spread: true, r_trunk: 0.5, r_col: 0.7}
+units:
+  - type: fet            # 20
+    model: nfet_01v8
+    sweep: {w: [0.42, 1, 2, 5], l: [0.15, 0.25, 0.5, 1, 2]}
+    repeat: 1
+  - type: fet            # 20
+    model: pfet_01v8
+    sweep: {w: [0.42, 1, 2, 5], l: [0.15, 0.25, 0.5, 1, 2]}
+    repeat: 1
+  - type: cap            # 4
+    model: cap_mim_m3_1
+    l: 20
+    sweep: {w: [5, 10, 20, 30]}
+    repeat: 1
+  - type: res            # 8
+    sweep: {model: [res_high_po_0p35, res_xhigh_po_0p35], l: [10, 20, 40, 80]}
+    repeat: 1
+  - {type: short, repeat: 4}
+monitors:
+  - {type: fet, model: nfet_01v8, w: 2, l: 0.5}
+  - {type: fet, model: pfet_01v8, w: 2, l: 0.5}

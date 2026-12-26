@@ -1,4 +1,4 @@
-"""DRC, LVS and parasitic extraction with Magic and Netgen.
+"""DRC, LVS and parasitic extraction with Magic, KLayout and Netgen.
 
 Everything runs on the flattened core. Do not add `gds flatglob *` before `gds read`:
 Magic then loads an empty cell and DRC reports zero errors. drc() therefore also checks
@@ -8,12 +8,16 @@ from __future__ import annotations
 import os
 import re
 import subprocess
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from . import LayoutError
 from .devices import PDK_ROOT, run_magic
 
 NETGEN = Path(os.environ.get("MUXTS_NETGEN", "~/eda/tools/netgen/bin/netgen")).expanduser()
+KLAYOUT = os.environ.get("MUXTS_KLAYOUT", "klayout")
+DECK = PDK_ROOT / "sky130A/libs.tech/klayout/drc/sky130A_mr.drc"
 SETUP = PDK_ROOT / "sky130A/libs.tech/netgen/sky130A_setup.tcl"
 
 SUPPLIES = ("vss", "vsw", "vdd")   # kept ideal, they take most of the time
@@ -54,6 +58,30 @@ puts "TOTAL [drc list count total]"
     return rules
 
 
+def klayout_drc(gds: Path, top: str, work: Path) -> dict[str, int]:
+    """The PDK's KLayout rule deck, all groups except seal ring. It checks the drawn implant
+    layers, which Magic draws anew from its own device types and so cannot judge."""
+    work.mkdir(parents=True, exist_ok=True)
+
+    def group(name: str) -> list[str]:
+        report = (work / f"{name}.xml").resolve()
+        report.unlink(missing_ok=True)
+        cmd = [KLAYOUT, "-b", "-r", str(DECK)]
+        for k, v in (("input", Path(gds).resolve()), ("top_cell", top), ("report", report), (name, 1), ("thr", 1)):
+            cmd += ["-rd", f"{k}={v}"]
+        p = subprocess.run(cmd, cwd=work, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                           env={**os.environ, "QT_QPA_PLATFORM": "offscreen"})
+        text = report.read_text() if report.exists() else ""
+        if p.returncode or "</report-database>" not in text:
+            raise LayoutError(f"KLayout DRC {name} failed: {(p.stdout + p.stderr)[-500:]}")
+        items = text[text.index("<items>"):] if "<items>" in text else ""
+        return re.findall(r"<category>'?(.*?)'?</category>", items)
+
+    with ThreadPoolExecutor(4) as ex:
+        found = [r for g in ex.map(group, ("feol", "beol", "offgrid", "floating_met")) for r in g]
+    return dict(Counter(found))
+
+
 def _metal_tech(work: Path, local: bool) -> Path:
     """Copy of the Magic technology in which source/drain diffusion and its contacts
     have almost no resistance, and likewise poly contacts, whose resistance the PDK's resistor
@@ -81,11 +109,12 @@ def _metal_tech(work: Path, local: bool) -> Path:
 
 
 def extract(gds: Path, top: str, work: Path, resistance: bool = False, tolerance: int = 10,
-            local: bool = True) -> Path:
+            local: bool = True, supply: str = "") -> Path:
     """Netlist for LVS, or with resistance=True one with parasitic R. The latter
     comes with a second one, TOP.c.spice, without R but with the capacitance between nets:
     next to resistors Magic writes all capacitance to ground.
-    local: see _metal_tech."""
+    local: see _metal_tech. supply: resistance of this supply net only, instead of all
+    nets but the supplies."""
     work.mkdir(parents=True, exist_ok=True)
     out = work / f"{top}.{'rc' if resistance else 'lvs'}.spice"
     s = _load(gds, top, True)
@@ -95,7 +124,7 @@ def extract(gds: Path, top: str, work: Path, resistance: bool = False, tolerance
 ext2sim labels on
 ext2sim
 extresist tolerance {tolerance}
-extresist ignore {" ".join(SUPPLIES)}
+extresist {"include " + supply if supply else "ignore " + " ".join(SUPPLIES)}
 extresist all
 ext2spice lvs
 ext2spice cthresh 0.01

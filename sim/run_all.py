@@ -28,6 +28,15 @@ DC_CASES = CASES + (("sf", 125, 4.5, 1.62),)
 LV = SwitchSlice(5.0, 10.0, 0.15, "nfet_01v8", "pfet_01v8")
 
 
+# All five process corners, for the runs with extracted wiring.
+ALL_CASES = DC_CASES + (("fs", -40, 5.5, 1.98),)
+
+
+def distinct(c) -> list:
+    """The last (farthest) copy of every different FET and resistor of an array."""
+    return list({s.label: s for s in array.slots(c) if s.unit.spec.type in ("fet", "res")}.values())
+
+
 def cfg(name: str):
     return config.load(ROOT / "configs" / f"{name}.yaml")
 
@@ -40,16 +49,20 @@ def t1() -> dict:
         for (sl, v), x, r in zip(points, volts, rons)]}
 
 
+def decoder_path(c) -> list[int]:
+    """Slots that together use every row line and every column line."""
+    rows, cols = c.array.rows, c.array.cols
+    return [k % cols * rows + (5 * k + 3) % rows for k in range(max(rows, cols))]
+
+
 def t2() -> dict:
     d, s, l = cfg("default"), cfg("small12"), cfg("large64")
     runs = [(l, CASES[0], False, False), (d, CASES[0], True, False)]
     runs += [(d, c, False, False) for c in CASES]
     runs += [(s, c, False, False) for c in CASES + SHIFT_CASES]
     runs += [(s, CASES[0], False, True)]
-    # 256 slots: a path that uses every row line and every column line once.
     big = cfg("array256")
-    rows = big.array.rows
-    path = [c * rows + (5 * c + 3) % rows for c in range(big.array.cols)]
+    path = decoder_path(big)
     runs += [(big, c, False, False) for c in CASES]
     visits = [path if c is big else None for c, *_ in runs]
     res = sim.run_many([bench.decoder_job(c, vsw, vdd, corner, temp, full, hold, v)
@@ -93,22 +106,29 @@ def t3bigcap() -> dict:
                     for o, x in [bench.cap_compare(big, r)]]}
 
 
-def _t3(d, duts, coarse: int = 1, cases=DC_CASES, caps: bool = True) -> dict:
+def _t3(d, duts, coarse: int = 1, cases=DC_CASES, caps: bool = True,
+        alone: bool = False, curves: bool = False) -> dict:
     runs = [(case, s) for case in cases for s in duts]
-    jobs = [(k, name) for k, (_, s) in enumerate(runs)
-            for name in (("lin", "sat", "out") if s.unit.has_gate else ("out",))]
+    # Fine sweeps run as separate jobs. Coarse ones share a job, since loading the models takes longer.
+    split = (("lin",), ("sat",), ("out",)) if coarse == 1 else (("lin", "sat", "out"),)
+    jobs = [(k, names) for k, (_, s) in enumerate(runs) for names in (split if s.unit.has_gate else (("out",),))]
     res = [{} for _ in runs]
-    done = sim.run_many([bench.compare_job(d, runs[k][0][2], runs[k][1], *runs[k][0][:2], (name,), coarse)
-                         for k, name in jobs])
+    done = sim.run_many([bench.compare_job(d, runs[k][0][2], runs[k][1], *runs[k][0][:2], names, coarse,
+                                           alone) for k, names in jobs])
+    dropped = points = base_points = 0
     for (k, _), r in zip(jobs, done):
+        for name in r:
+            points += len(r[name])
+            r[name], n = bench.possible(r[name], runs[k][0][2])
+            dropped += n
         res[k].update(r)
     ref = {s.index: array.column_open(d, s) for s in duts}
     col = {k: o.index for k, o in ref.items()}
     base = {(case, s.unit.source, col[s.index]): ref[s.index] for case in cases for s in duts}
     opens = dict(zip(base, sim.run_many(
-        [bench.open_job(d, vsw, o, bus == "sfp", c, t) for ((c, t, vsw, _), bus, _), o in base.items()])))
-    dropped = 0
+        [bench.open_job(d, vsw, o, bus == "sfp", c, t, alone) for ((c, t, vsw, _), bus, _), o in base.items()])))
     for k, r in opens.items():
+        base_points += len(r["open"])
         opens[k]["open"], n = bench.settled(r["open"])
         dropped += n
     rows = []
@@ -117,11 +137,11 @@ def _t3(d, duts, coarse: int = 1, cases=DC_CASES, caps: bool = True) -> dict:
                                               step=0.05 * coarse))
         if "lin" in r:
             row["vt_mux"], row["vt_bare"] = (bench.vt_extrapolated(r["lin"], k) for k in (1, 2))
-        if case == CASES[0]:
+        if curves or case == CASES[0]:
             row["curves"] = {k: r[k].tolist() for k in ("lin", "sat", "out") if k in r}
         rows.append(row)
     ac = sim.run_many([bench.cap_job(d, vsw, c, t) for c, t, vsw, _ in cases]) if caps else []
-    return {"dc": rows, "unsettled": dropped, "points": sum(len(r["open"]) for r in opens.values()) + dropped, "cap": [dict(case=case, open=o, rows=x) for case, r in zip(cases, ac)
+    return {"dc": rows, "unsettled": dropped, "points": points + base_points, "cap": [dict(case=case, open=o, rows=x) for case, r in zip(cases, ac)
                                 for o, x in [bench.cap_compare(d, r)]]}
 
 

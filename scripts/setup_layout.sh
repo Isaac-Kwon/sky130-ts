@@ -27,4 +27,4 @@ python3 -I "$here/relocate.py" "$dest/netgen"
 [ "${TOOLS_ONLY:-}" ] && exit 0
 fetch $base/noarch/open_pdks.sky130a-1.0.471_0_g97d0844-20240223_100318.tar.bz2 \
     37736ab56036733eaaff5f8f77a42c98caf75c82bc6b5dae59a727d24eabdd83 "$dest" \
-    --wildcards '*/libs.tech/magic/*' '*/libs.tech/netgen/*' '*/sky130_fd_pr/mag/*'
+    --wildcards '*/libs.tech/magic/*' '*/libs.tech/netgen/*' '*/libs.tech/klayout/*' '*/sky130_fd_pr/mag/*'

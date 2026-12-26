@@ -4,7 +4,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from . import cells, units
-from .config import Config, UnitSpec
+from .arrange import open_row, pair_sites, spread
+from .config import QUIET_L, Config, UnitSpec
 from .decoder import address, bits_for, decoder
 from .spice import Subckt
 
@@ -26,7 +27,11 @@ class Slot:
 
 
 def slots(cfg: Config) -> list[Slot]:
-    """Units fill the free slots in config order. Leftover slots become open spares."""
+    """Units fill the free slots, in config order unless array.spread is set. Leftover
+    slots become open spares."""
+    if cfg.array.spread:
+        return [Slot(i, address(i, cfg.array.rows), units.make(u), spare)
+                for i, (u, spare) in enumerate(spread(cfg))]
     todo, out = list(cfg.units), []
     for i in range(cfg.slots):
         reserved = cfg.array.open_per_column and i % cfg.array.rows == 0
@@ -37,13 +42,29 @@ def slots(cfg: Config) -> list[Slot]:
 
 
 def column_open(cfg: Config, slot: Slot) -> Slot:
-    """The open slot whose reading is subtracted for a slot. It has to sit in the same
-    column, because the column switch cuts off the leakage of all others."""
+    """The slot whose reading, with the gate off, is subtracted for a slot: the open slot of
+    its column or, where a monitor took that place, another long FET on the same source bus.
+    It has to sit in the same column, because the column switch cuts off the leakage of all others."""
     c = slot.index // cfg.array.rows
-    same = [s for s in slots(cfg) if s.index // cfg.array.rows == c and s.unit.spec.type == "open"]
-    if not same:
-        raise ValueError(f"column {c} has no open slot")
-    return same[0]
+    same = [s for s in slots(cfg) if s.index // cfg.array.rows == c and s.unit.spec.type == "open"
+            and not s.spare]
+    if same:
+        return same[0]
+    quiet = [s for s in slots(cfg) if s.index // cfg.array.rows == c and s.unit.has_gate and s.index != slot.index
+             and s.unit.source == slot.unit.source and s.unit.spec.l >= QUIET_L]
+    if not quiet:
+        raise ValueError(f"column {c} has no open slot and no long FET for slot {slot.index}")
+    return min(quiet, key=lambda s: (s.index % cfg.array.rows != open_row(cfg, c),   # the monitor first
+                                     s.unit.spec.w, -s.unit.spec.l, s.index))
+
+
+def pairs(cfg: Config) -> list[tuple[Slot, Slot]]:
+    """Equal devices side by side, for mismatch (array.pairs)."""
+    ss = slots(cfg)
+    if not cfg.array.pairs:
+        return []
+    return [(ss[i], ss[j]) for i, j in pair_sites(range(cfg.slots), cfg.array.rows)
+            if ss[i].unit.spec == ss[j].unit.spec and ss[i].unit.spec.type in ("fet", "res", "cap")]
 
 
 def address_bits(cfg: Config) -> int:
@@ -51,10 +72,12 @@ def address_bits(cfg: Config) -> int:
 
 
 def array(cfg: Config, drawn: bool = False,
-          contacts: dict[int, tuple[float, float]] | None = None) -> Subckt:
+          contacts: dict[int, tuple[float, float]] | None = None,
+          column: int | None = None) -> Subckt:
     """The complete circuit. drawn=True gives the netlist that LVS compares with the
     layout: buses are plain nets instead of resistor ladders. contacts gives, by slot, the
-    resistance between the sense taps and the device (see layout/wires.py)."""
+    resistance between the sense taps and the device (see layout/wires.py). With column, the units of all
+    other columns are left out, to simulate one column of a large array faster."""
     n = address_bits(cfg)
     addr = [f"a{i}" for i in range(n)]
     top = Subckt(cfg.name, tuple(addr + ["en"] + list(PADS) + ["vdd", "vsw", "vss"]))
@@ -88,6 +111,8 @@ def array(cfg: Config, drawn: bool = False,
     for s in slots(cfg):
         i = s.index
         c, r = divmod(i, rows)
+        if column not in (None, c):
+            continue
         contact = (contacts or {}).get(i)
         top.add(f"u{i}", s.unit.subckt(cfg, drawn, contact, f"_s{i}" if contact else ""), {
             "row": f"row{r}", "col": f"col{c}", "df": node("df", i), "sfn": node("sfn", i),

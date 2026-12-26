@@ -16,7 +16,7 @@ OPTIONS = ".option gmin=1e-14 abstol=1e-15 reltol=1e-4 klu\n"
 # Current and capacitance comparisons also get 1 TOhm from every node to ground. Without it the floating
 # nodes of off slots keep sweeps of 256 slots from converging. It draws about 2 pA per
 # node, against the 1 uA from which errors are judged. The leakage test runs without it.
-SHUNT = ".option rshunt=1e12\n"
+SHUNT = ".option rshunt=1e12 itl2=400\n"
 
 
 # Extracted netlists to use in place of the generated one, by configuration name.
@@ -37,9 +37,9 @@ class Extracted(Subckt):
         return self.text
 
 
-def _top(cfg: Config) -> tuple[Subckt, str, list[str]]:
+def _top(cfg: Config, column: int | None = None) -> tuple[Subckt, str, list[str]]:
     path = EXTRACTED.get(cfg.name)
-    top = Extracted(path) if path else array.array(cfg, contacts=CONTACTS.get(cfg.name))
+    top = Extracted(path) if path else array.array(cfg, contacts=CONTACTS.get(cfg.name), column=column)
     addr = [f"a{i}" for i in range(array.address_bits(cfg))]
     return top, f"Xdut {' '.join(top.ports)} {top.name}", addr
 
@@ -55,8 +55,9 @@ SEL_LOAD = 300e-15  # F, above the gate load of one unit's switches
 
 def decoder_job(cfg: Config, vsw: float, vdd: float, corner: str, temp: float,
                 full: bool = False, hold_en: bool = False,
-                visit: list[int] | None = None) -> dict:
-    """Step through the slots in visit (default: all), EN low around each change. With hold_en the EN
+                visit: list[int] | None = None, r_supply: dict[str, float] | None = None) -> dict:
+    """Step through the slots in visit (default: all), EN low around each change. r_supply puts
+    resistors between the supplies and the circuit. With hold_en the EN
     line stays high, as a control that the overlap check can fail. Unless full,
     each unit is reduced to its select logic and capacitors, so that large arrays stay
     quick to simulate."""
@@ -84,8 +85,11 @@ def decoder_job(cfg: Config, vsw: float, vdd: float, corner: str, temp: float,
                 last = v
         return f"V{name} {name} 0 PWL({' '.join(pts)})"
 
-    lines = [render(top), OPTIONS, f"Vvsw vsw 0 {vsw}\nVvdd vdd 0 {vdd}\nVvss vss 0 0", inst,
-             "Vdf df 0 0\nVds ds 0 0\nVg g 0 0\nVsfn sfn 0 0\nVsfp sfp 0 0\nVss ss 0 0"]
+    lines = [render(top), OPTIONS, inst]
+    for n, v in (("vsw", vsw), ("vdd", vdd), ("vss", 0)):
+        r = (r_supply or {}).get(n)
+        lines.append(f"V{n} {n}_pad 0 {v}\nR{n} {n}_pad {n} {r}" if r else f"V{n} {n} 0 {v}")
+    lines += ["Vdf df 0 0\nVds ds 0 0\nVg g 0 0\nVsfn sfn 0 0\nVsfp sfp 0 0\nVss ss 0 0"]
     for b, a in enumerate(addr):
         lines.append(pwl(a, [(k * period, c >> b & 1) for k, c in enumerate(codes)]))
     en = [(0.0, 1 if hold_en else 0)]
@@ -95,8 +99,9 @@ def decoder_job(cfg: Config, vsw: float, vdd: float, corner: str, temp: float,
     lines.append(pwl("en", en))
     node = "xdut.{p}{i}" if isinstance(top, Extracted) else "xdut.xu{i}.{p}"
     vecs = [f"v({node.format(p=p, i=i)})" for p in ("sel", "selb") for i in range(cfg.slots)]
-    ctl = (f"tran 1n {len(codes) * period:.6g}\n"
-           f"wrdata dec.data {' '.join(vecs)}")
+    pads = "i(Vvdd) i(Vvsw) i(Vvss)"
+    ctl = (f"save {' '.join(vecs)} {pads}\ntran 1n {len(codes) * period:.6g}\n"
+           f"wrdata dec.data {' '.join(vecs)}\nwrdata pads.data {pads}")
     return dict(deck="\n".join(lines), control=ctl, corner=corner, temp=temp)
 
 
@@ -121,9 +126,9 @@ def decoder_check(cfg: Config, data: np.ndarray, vsw: float,
 
 
 # ------------------------------------------------- T3 and T4 DC measurements
-def _biased(cfg: Config, vsw: float, pmos: bool) -> tuple[str, float]:
+def _biased(cfg: Config, vsw: float, pmos: bool, column: int | None = None) -> tuple[str, float]:
     """Array with a voltage source on each pad, EN high. Vdf is the drain pad."""
-    top, inst, addr = _top(cfg)
+    top, inst, addr = _top(cfg, column)
     vs = cfg.supplies.vsp if pmos else 0.0
     bus, idle = ("sfp", "sfn") if pmos else ("sfn", "sfp")
     deck = [render(top), OPTIONS, _supplies(cfg, vsw), inst,
@@ -139,27 +144,33 @@ def _select(cfg: Config, slot: array.Slot) -> list[str]:
 
 
 def compare_job(cfg: Config, vsw: float, slot: array.Slot, corner: str, temp: float,
-                sweeps: tuple[str, ...] = ("lin", "sat", "out"), coarse: int = 1) -> dict:
+                sweeps: tuple[str, ...] = ("lin", "sat", "out"), coarse: int = 1,
+                alone: bool = False, offsets=None) -> dict:
     """Kelvin measurement of one DC DUT through the array, next to a bare copy.
 
     The bare copy is driven by ideal followers from the voltages on the sense
     pads. So both see what the instrument believes the DUT bias is, and any
     difference in current is error added by the multiplexer. The pad is swept
-    past the DUT range to leave room for the switch drop. Large arrays run each sweep
-    as a job of its own, with coarse times the step."""
+    past the DUT range to leave room for the switch drop. coarse multiplies the
+    step. alone leaves out the units of all
+    other columns. offsets, from sense_offsets, corrects the sensed voltages."""
     pmos = slot.unit.source == "sfp"
-    deck, vs = _biased(cfg, vsw, pmos)
+    deck, vs = _biased(cfg, vsw, pmos, slot.index // cfg.array.rows if alone else None)
     deck += "\n" + SHUNT
     sg, vdd = (-1 if pmos else 1), cfg.supplies.vdd
     ref = Subckt("bare", ("d", "gi", slot.unit.source, "vss"))
     slot.unit.dut(ref)
-    deck = ref.body() + "\n" + deck + ("\nErd rdx 0 ds 0 1\nVr rdx rd 0\nErs rs 0 ss 0 1"
+    follow = "\nErd rdx 0 ds 0 1\nVr rdx rd 0\nErs rs 0 ss 0 1"
+    if offsets:
+        follow = "\nVr rdx rd 0" + "".join(f"\nB{a} {b} 0 v = v({pad})-({k:.6g}*v(df)+({c:.6g}))"
+                                          for (a, b, pad), (k, c) in zip((("rd", "rdx", "ds"), ("rs", "rs", "ss")), offsets))
+    deck = ref.body() + "\n" + deck + (follow +
                                       "\nXref rd g rs 0 bare")
     save = "i(Vdf) i(Vr) v(df) v(ds) v(ss)"
     ctl = _select(cfg, slot)
     end = vs + sg * (vdd + cfg.headroom.max_drop)
     if slot.unit.has_gate:
-        for name, vds, step in (("lin", 0.1, 0.02), ("sat", vdd, 0.05)):
+        for name, vds, step in (("lin", 0.1, 0.02 if coarse < 4 else 0.05), ("sat", vdd, 0.05)):
             if name not in sweeps:
                 continue
             ctl += [f"alter Vdf dc = {vs + sg * vds}",
@@ -170,31 +181,51 @@ def compare_job(cfg: Config, vsw: float, slot: array.Slot, corner: str, temp: fl
     return dict(deck=deck, control="\n".join(ctl), corner=corner, temp=temp)
 
 
-def open_job(cfg: Config, vsw: float, slot: array.Slot, pmos: bool, corner: str, temp: float) -> dict:
+def open_job(cfg: Config, vsw: float, slot: array.Slot, pmos: bool, corner: str, temp: float,
+             alone: bool = False, sense: bool = False) -> dict:
     """The same drain sweep with the open slot of a column selected: the leakage
-    baseline a real measurement would subtract."""
-    deck, vs = _biased(cfg, vsw, pmos)
+    baseline a real measurement would subtract. sense also records the sense pads."""
+    deck, vs = _biased(cfg, vsw, pmos, slot.index // cfg.array.rows if alone else None)
     deck += "\n" + SHUNT
     sg = -1 if pmos else 1
     end = vs + sg * (cfg.supplies.vdd + cfg.headroom.max_drop)
-    ctl = _select(cfg, slot) + [f"dc Vdf {vs} {end} {sg * 0.05}", "wrdata open.data i(Vdf)"]
+    ctl = _select(cfg, slot) + [f"dc Vdf {vs} {end} {sg * 0.05}", "wrdata open.data i(Vdf)" + " v(ds) v(ss)" * sense]
     return dict(deck=deck, control="\n".join(ctl), corner=corner, temp=temp)
+
+
+def sense_offsets(curve: np.ndarray, vs: float) -> list[tuple[float, float]]:
+    """Error of the drain and source sense pads against the drain pad voltage, as straight lines.
+    Leakage of all the off sense switches flows through the one that is on. With the baseline slot
+    selected no current flows in the force path, so the difference between sense and force is this error.
+    That needs a FET as baseline: a real open slot leaves the drain sense pad floating."""
+    v = curve[:, 0]
+    return [tuple(np.polyfit(v, curve[:, 2] - v, 1)), tuple(np.polyfit(v, curve[:, 3] - vs, 1))]
 
 
 def settled(curve: np.ndarray) -> tuple[np.ndarray, int]:
     """Drop isolated points of a leakage sweep that ngspice accepted before they settled.
     Leakage changes slowly from one point to the next, so a point more than ten times above
-    both neighbours, and above 1 nA, is not physical. Returns the rest and how many went."""
+    both neighbours, and above 1 nA, is not physical. Neither is one a hundred times above the
+    median, which also catches several such points in a row. Returns the rest and how many went."""
     i = np.abs(curve[:, 1])
     near = np.maximum(np.r_[i[1], i[:-1]], np.r_[i[1:], i[-2]])
-    bad = i > np.maximum(10 * near, 1e-9)
+    bad = i > np.maximum(np.minimum(10 * near, 100 * np.median(i)), 1e-9)
     return curve[~bad], int(bad.sum())
+
+
+def possible(sweep: np.ndarray, vsw: float) -> tuple[np.ndarray, int]:
+    """Drop points of a device sweep where a sense pad sits outside the supplies. Nothing in the
+    circuit can drive it there, so ngspice accepted a false solution. Returns the rest and how many went."""
+    ok = ((sweep[:, 4:6] > -0.3) & (sweep[:, 4:6] < vsw + 0.3)).all(axis=1)
+    return sweep[ok], int((~ok).sum())
 
 
 def compare(cfg: Config, slot: array.Slot, res: dict, baseline: np.ndarray,
             imin: float = 1e-6, step: float = 0.05) -> dict:
     """Errors above imin, as measured (err_raw) and after subtracting the open
-    slot (err). i_raw_1pct is the bare current above which err_raw stays below 1 %."""
+    slot (err). i_raw_1pct is the bare current above which err_raw stays below 1 %.
+    Points with less than 10 mV across the device do not count: there the shift of the sense
+    lines is the whole drain voltage, and a relative error means nothing."""
     err, raw, need, drop, pad = 0.0, 0.0, 0.0, 0.0, []
     order = np.argsort(baseline[:, 0])
     bv, bi = baseline[order, 0], baseline[order, 1]
@@ -206,7 +237,7 @@ def compare(cfg: Config, slot: array.Slot, res: dict, baseline: np.ndarray,
         e_raw = np.abs(np.abs(d[:, 1]) - ir)
         e_cor = np.abs(np.abs(d[:, 1] - np.interp(d[:, 3], bv, bi)) - ir)
         inside = vds <= cfg.supplies.vdd + step  # one sweep step of overshoot
-        big = inside & (ir > imin)
+        big = inside & (vds > 0.01) & (ir > imin)
         if big.any():
             err = max(err, (e_cor[big] / ir[big]).max())
             raw = max(raw, (e_raw[big] / ir[big]).max())
@@ -231,17 +262,17 @@ def vt_extrapolated(lin: np.ndarray, column: int) -> float:
     return float(x[k] - g[k] / gm[k] - vds[k] / 2)
 
 
-def cap_job(cfg: Config, vsw: float, corner: str, temp: float, freq: float = 1e5) -> dict:
+def cap_job(cfg: Config, vsw: float, corner: str, temp: float, freq: float = 1e5,
+            only: list[int] | None = None) -> dict:
     """AC current into the drain force pad for each capacitor and the open slot of its column,
-    and the same capacitor on ideal sources."""
+    and the same capacitor on ideal sources. only limits it to some slots."""
     top, inst, addr = _top(cfg)
     deck = [render(top), OPTIONS, _supplies(cfg, vsw), inst, f"Ven en 0 {cfg.supplies.vdd}",
             "Vdf df 0 dc 0 ac 1\nVg g 0 0\nVsfn sfn 0 0\nVsfp sfp 0 0\nVss ss 0 0",
             "Rds ds 0 1e12", SHUNT]
     deck += [f"V{a} {a} 0 0" for a in addr]
-    ctl = ["save i(Vdf) " + " ".join(f"i(Vc{s.index})" for s in array.slots(cfg)
-                                     if s.unit.spec.type == "cap")]
-    caps = [s for s in array.slots(cfg) if s.unit.spec.type == "cap"]
+    caps = [s for s in array.slots(cfg) if s.unit.spec.type == "cap" and (only is None or s.index in only)]
+    ctl = ["save i(Vdf) " + " ".join(f"i(Vc{s.index})" for s in caps)]
     opens = {(o := array.column_open(cfg, s)).index: o for s in caps}
     for s in [*caps, *opens.values()]:
         i = s.index
@@ -262,7 +293,7 @@ def cap_compare(cfg: Config, res: dict) -> tuple[float, list[dict]]:
     base = 0.0
     rows = []
     for s in ss:
-        if s.unit.spec.type == "cap":
+        if s.unit.spec.type == "cap" and f"cr{s.index}" in res:
             base = res[f"cm{array.column_open(cfg, s).index}"]
             cm, cr = res[f"cm{s.index}"] - base, res[f"cr{s.index}"]
             rows.append(dict(slot=s.index, label=s.label, c_mux=cm, c_direct=cr,

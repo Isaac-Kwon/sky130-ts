@@ -22,7 +22,7 @@ class Frame:
     wn: float
     wp: float
 
-    yn0 = 1.6                         # bottom of the widest N device
+    yn0 = 1.35                        # bottom of the widest N device, top within 6 um of its tap
 
     @property
     def yn1(self): return self.yn0 + self.wn      # top of every N device
@@ -45,7 +45,9 @@ class Frame:
     @property
     def gi(self): return self.yn1 + 6.95, self.yn1 + 7.35
     @property
-    def vsw(self): return self.yp1 + 0.45, self.yp1 + 0.45 + NRAIL
+    def vsw(self): return self.yp1 + 0.38, self.yp1 + 0.38 + NRAIL
+    @property
+    def low_tap(self): return self.yp0 - 1.1      # second n-well tap, below the P devices
     @property
     def vss(self): return 0.0, NRAIL
     @property
@@ -68,10 +70,11 @@ def rails(c: Canvas, fr: Frame, x0: float, x1: float) -> None:
         c.rect("m1", x0, y0, x1, y1)
 
 
-def _tap(c: Canvas, x0, x1, y: float, implant: str) -> None:
+def _tap(c: Canvas, x0, x1, y: float, implant: str, to_metal: bool = True) -> None:
     c.rect("tap", x0, y - 0.205, x1, y + 0.205)
     c.rect(implant, x0 - 0.125, y - 0.33, x1 + 0.125, y + 0.33)
-    c.cuts("mcon", x0, y - 0.205, x1, y + 0.205, 0.1)
+    if to_metal:
+        c.cuts("mcon", x0, y - 0.205, x1, y + 0.205, 0.1)
     c.rect("li", x0, y - 0.205, x1, y + 0.205)
     n = int((x1 - x0 - 0.4) / 0.36)
     for i in range(n):
@@ -84,14 +87,21 @@ def substrate_tap(c: Canvas, fr: Frame, x0: float, x1: float) -> None:
 
 
 def well(c: Canvas, fr: Frame, x0: float, x1: float) -> None:
-    """High voltage region: n-well with its tap, substrate tap, implants, HV marker."""
+    """High voltage region: n-well with a tap on both sides of its devices, so that both
+    ends of a tall device are near one, substrate tap, implants, HV marker."""
     c.rect("hvi", x0, 0, x1, fr.height)
-    c.rect("nwell", x0, fr.yp0 - 0.7, x1, fr.yp1 + 1.6)
+    c.rect("nwell", x0, fr.low_tap - 0.55, x1, fr.yp1 + 1.6)
     c.rect("nsdm", x0 + 0.2, fr.yn0 - 0.125, x1 - 0.2, fr.yn1 + 0.125)
-    c.rect("hvntm", x0 + 0.2, fr.yn0 - 0.185, x1 - 0.2, fr.yn1 + 0.185)
+    # Full width, so that neighbouring blocks merge: the gap must be 0 or 0.7 (hvntm.2).
+    c.rect("hvntm", x0, fr.yn0 - 0.185, x1, fr.yn1 + 0.185)
     c.rect("psdm", x0 + 0.2, fr.yp0 - 0.125, x1 - 0.2, fr.yp1 + 0.125)
     substrate_tap(c, fr, x0 + 0.4, x1 - 0.4)
-    _tap(c, x0 + 0.4, x1 - 0.4, mid(fr.vsw), "nsdm")
+    for y in (mid(fr.vsw), fr.low_tap):
+        _tap(c, x0 + 0.4, x1 - 0.4, y, "nsdm", y != fr.low_tap)
+    c.rect("li", x0 + 0.115, fr.low_tap - 0.205, x1 - 0.115, fr.low_tap + 0.205)
+    c.rect("li", x0 + 0.115, mid(fr.vsw) - 0.205, x1 - 0.115, mid(fr.vsw) + 0.205)
+    for x in (x0 + 0.2, x1 - 0.2):        # the lower tap has no rail, local interconnect ties it
+        c.rect("li", x - 0.085, fr.low_tap, x + 0.085, mid(fr.vsw))
 
 
 def gate_contact(c: Canvas, x: float, edge: float, up: bool, l: float) -> tuple[float, float]:

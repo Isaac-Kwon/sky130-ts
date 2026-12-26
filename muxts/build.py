@@ -12,7 +12,7 @@ ALWAYS = (
     "If the sense loop opens, the force pad can put more than the device limit on a 1.8 V "
     "DUT. Set the SMU voltage compliance before enabling a slot.",
     "The summed off-state leakage of all unselected slots sets the lowest current that can "
-    "be measured. Subtract the open slot, and see the leakage report for the numbers.",
+    "be measured. Subtract the baseline slot of the same column (address_map.csv).",
     "Small capacitances are buried in bus parasitics. Subtract the open slot.",
     "Change the address only while EN is low. Address lines pass through other codes and "
     "would connect two DUTs at once.",
@@ -59,16 +59,18 @@ def build(cfg: Config, data: dict, outdir: str | Path) -> Path:
              ["* LIMITATIONS"] + [f"*   {x}" for x in ALWAYS]
     (out / f"{cfg.name}.spice").write_text(
         "\n".join(header) + "\n\n" + spice.render(array.array(cfg)))
+    mate = {a.index: b.index for p in array.pairs(cfg) for a, b in (p, p[::-1])}
+    base = lambda s: array.column_open(cfg, s).index if cfg.array.open_per_column else ""
     nbits = array.address_bits(cfg)
     with open(out / "address_map.csv", "w", newline="") as f:
         w = csv.writer(f)
         w.writerow(["slot", "address", "address_bits", "unit", "source_bus", "headroom",
-                    "imax_A", "ilimit_A", "force_drop_V", "dnw", "guard_ring", "note"])
+                    "imax_A", "ilimit_A", "force_drop_V", "dnw", "guard_ring", "baseline_slot", "pair_slot", "note"])
         for s, v in rows:
             u = s.unit.spec
             w.writerow([s.index, s.address, format(s.address, f"0{nbits}b") if nbits else "",
                         s.label, s.unit.source, v.status, f"{v.imax:.4g}", f"{v.ilimit:.4g}",
-                        f"{v.drop:.3f}", u.dnw, u.guard_ring, v.text])
+                        f"{v.drop:.3f}", u.dnw, u.guard_ring, base(s), mate.get(s.index, ""), v.text])
     (out / "limits.md").write_text(
         f"# Measurement limits of {cfg.name}\n\n## Headroom by slot\n\n"
         + "\n".join(f"- {x}" for x in limits)

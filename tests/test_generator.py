@@ -1,4 +1,5 @@
 """T0: checks that need no simulator."""
+import json
 import re
 import sys
 from dataclasses import replace
@@ -7,7 +8,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from muxts import array, build, characterize, config, floorplan, headroom, spice, units
+from muxts import array, build, characterize, config, floorplan, headroom, health, spice, units
 from muxts.decoder import address, bits_for, decoder
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -127,6 +128,8 @@ def test_sweep_expands_to_all_combinations():
     ({"slice": {"nmos": "nfet_01v8", "pmos": "pfet_01v8"}}, "limit of the switch"),
     ({"switch": {"force": 0}}, "at least 1"),
     ({"units": [{**NFET, "repeat": 0}]}, "repeat"),
+    ({"monitors": [NFET], "array": {"spread": True}}, "quiet"),
+    ({"monitors": [{**NFET, "l": 1}]}, "need array.spread"),
     ({"arrray": {}}, "unknown keys"),
 ])
 def test_bad_configurations_are_rejected(change, message):
@@ -231,19 +234,108 @@ def test_floorplan_buses_clear_the_duts_and_the_modelled_resistance(cfg):
 def test_array256_layout_of_families():
     c = config.load(ROOT / "configs" / "array256.yaml")
     s = array.slots(c)
-    count = {t: sum(x.unit.spec.type == t for x in s) for t in ("fet", "res", "cap", "open")}
-    assert count == {"fet": 192, "res": 32, "cap": 16, "open": 16} and not any(x.spare for x in s)
+    count = {t: sum(x.unit.spec.type == t for x in s) for t in ("fet", "res", "cap", "short", "open")}
+    assert count == {"fet": 205, "res": 32, "cap": 12, "short": 4, "open": 3} and not any(x.spare for x in s)
 
 
-def test_every_column_has_its_own_open_slot():
+def test_spread_puts_equal_devices_in_different_rows_and_columns():
     c = config.load(ROOT / "configs" / "array256.yaml")
+    where = {}
+    for x in array.slots(c):
+        where.setdefault((x.unit.spec.type, x.label), []).append(divmod(x.index, 16))
+    for (kind, label), at in where.items():
+        assert len({r for _, r in at}) == len(at), label
+        least = 3 if kind == "res" else len(at)       # long resistors share three columns
+        assert len({k for k, _ in at}) >= least, label
+    assert len(where["fet", "nfet_01v8_w2_l0p5"]) == 4 + 7 and len(where["fet", "pfet_01v8_w2_l0p5"]) == 4 + 6
+
+
+def test_spread_keeps_every_unit_for_other_shapes():
+    for rows, cols, n in ((4, 5, 9), (8, 3, 21), (5, 5, 1)):
+        c = parse(array={"rows": rows, "cols": cols, "spread": True},
+                  units=[{"type": "fet", "model": "nfet_01v8", "w": 1 + k % 7, "l": 0.15} for k in range(n)])
+        s = array.slots(c)
+        assert sorted(x.unit.spec.w for x in s if x.unit.has_gate) == sorted(u.w for u in c.units)
+        assert all(array.column_open(c, x).index // rows == x.index // rows for x in s)
+
+
+def _health(monitors=True, **change):
+    c = config.load(ROOT / "configs" / "array256.yaml")
+    ref = json.loads((ROOT / "data" / "health.json").read_text())
+    return health.plan(replace(c, array=replace(c.array, **change), monitors=c.monitors if monitors else ()), ref)
+
+
+def test_every_single_fault_shows_and_has_its_own_pattern():
+    p = _health()
+    assert not p.missed and not p.twins and len(p.locate) < 60
+    assert all(len(v & set(p.quick)) >= 2 for v in p.shows.values())
+    for f in p.shows:
+        got = {q: p.model.current(q, f) for q in p.locate}
+        assert [g for g, _ in health.diagnose(p, got)[1]] == [f]
+    assert health.diagnose(p, {q: p.expected[q] * 1.4 for q in p.locate}) == ([], [])
+
+
+def test_open_slots_in_one_row_would_hide_its_faults():
+    assert {f.name for f in _health(monitors=False, spread=False).missed} >= {"row 0 never selected"}
+
+
+def test_one_bad_slot_is_not_taken_for_a_line_fault():
+    p = _health()
+    q = next(q for q in p.locate if p.expected[q] > 1e-5)
+    wrong, guess = health.diagnose(p, {x: 0.0 if x == q else i for x, i in p.expected.items()})
+    assert wrong == [q] and not guess
+
+
+SIZES = (64, 128, 256, 512, 1024)
+
+
+@pytest.mark.parametrize("size", SIZES)
+def test_every_size_has_quiet_baselines_and_finds_every_fault(size):
+    c = config.load(str(size))
+    assert c.slots == size and len(c.units) == c.free_slots
     for x in array.slots(c):
         o = array.column_open(c, x)
-        assert o.unit.spec.type == "open" and o.index // 16 == x.index // 16
+        assert o.index // c.array.rows == x.index // c.array.rows
+        if o.unit.spec.type != "open":      # another long FET on the same source bus
+            assert o.unit.spec.l >= 0.5 and o.index != x.index and o.unit.source == x.unit.source
+        assert x.unit.spec.type != "cap" or o.unit.spec.type == "open"
+    p = health.plan(c, json.loads((ROOT / "data" / "health.json").read_text()))
+    assert not p.missed and not p.twins
+
+
+@pytest.mark.parametrize("size", (512, 1024))
+def test_pairs_sit_side_by_side_and_differ_in_two_address_bits(size):
+    c = config.load(str(size))
+    count = {}
+    for a, b in array.pairs(c):
+        assert b.index == a.index + 1 and a.unit.spec == b.unit.spec
+        assert (a.address ^ b.address).bit_count() >= 2
+        count[a.label] = count.get(a.label, 0) + 1
+    kinds = {x.label for x in array.slots(c) if x.unit.spec.type in ("fet", "res", "cap")}
+    assert set(count) == kinds and min(count.values()) >= c.array.pairs
+
+
+def test_bad_sizes_and_too_many_pairs_are_refused():
+    with pytest.raises(config.ConfigError, match="64, 128, 256, 512, 1024"):
+        config.load("300")
+    c = config.load("512")
+    with pytest.raises(config.ConfigError, match="do not fit"):
+        array.slots(replace(c, array=replace(c.array, pairs=4)))
+
+
+def test_open_per_column_can_be_switched_off():
     d = parse(array={"rows": 4, "cols": 4, "open_per_column": False})
     assert d.free_slots == 16 and array.slots(d)[0].unit.spec.type == "fet"
     with pytest.raises(config.ConfigError, match="free"):
         parse(array={"rows": 1, "cols": 4})
+
+
+def test_points_with_a_sense_pad_outside_the_supplies_are_dropped():
+    sys.path.insert(0, str(ROOT / "sim"))
+    import bench
+    d = np.array([[0, 1e-6, 1e-6, 1, 1.0, 2.8], [1, 7e-3, 0.17, 1, 5.7, -0.9], [2, 2e-6, 2e-6, 1, 1.0, 2.8]])
+    kept, n = bench.possible(d, 4.5)
+    assert n == 1 and list(kept[:, 0]) == [0, 2]
 
 
 def test_unsettled_leakage_points_are_dropped():
@@ -254,3 +346,5 @@ def test_unsettled_leakage_points_are_dropped():
     kept, n = bench.settled(np.c_[v, i])
     assert n == 1 and list(kept[:, 0]) == [v[k] for k in (0, 1, 2, 4, 5)]
     assert bench.settled(np.c_[v, np.abs(i[[0, 1, 2, 2, 4, 5]])])[1] == 0
+    i[2] = -7.7e-5                      # two false points in a row
+    assert bench.settled(np.c_[v, i])[1] == 2

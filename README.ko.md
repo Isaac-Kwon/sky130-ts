@@ -21,18 +21,34 @@ python scripts/draw_floorplan.py configs/default.yaml reports/floorplan.png  # �
 레이아웃까지 만들려면 다음을 더 실행합니다.
 
 ```sh
+sudo apt install klayout                   # 두 번째 DRC용 (0.28로 시험), PATH에 없으면 MUXTS_KLAYOUT 지정
 scripts/setup_layout.sh ~/pdk              # Magic, Netgen과 PDK의 레이아웃 파일 (해시 확인)
 export PDK_ROOT=~/pdk/share/pdk MUXTS_MAGIC=~/pdk/magic/bin/magic MUXTS_NETGEN=~/pdk/netgen/bin/netgen
-python scripts/check_layout.py configs/array256.yaml              # GDS 생성, DRC, LVS
+python scripts/check_layout.py configs/array256.yaml              # GDS 생성, DRC, 안테나, LVS 검사
 python scripts/extract_layout.py configs/default.yaml             # 기생 추출
 python scripts/extract_layout.py configs/array256.yaml
-python sim/postlayout.py out/muxts20/extract out/muxts256/extract
+python sim/postlayout.py out/muxts20/extract out/muxts256/extract  # 몇 시간 걸리며 단계별로 나눠 실행 가능
+python sim/extract.py run run256 report            # 시뮬레이션 측정값에서 DC 파라미터 추출, reports/extraction.md
 python scripts/draw_layout.py configs/array256.yaml out/muxts256/layout/muxts256.gds out/layout.png
 ```
 
 `build`는 넷리스트(`.spice`), 주소표(`address_map.csv`), 한계표(`limits.md`)를 만듭니다.
 
 GDS 파일은 이 레포에 두지 않습니다. `scripts/check_layout.py`로 생성합니다.
+
+## 준비된 크기
+
+모든 명령은 설정 파일 대신 칸 수만 받아도 됩니다: `python -m muxts build 1024`. 어느 크기든 소자 종류는 같고 반복 수가 다릅니다.
+
+| 칸 | 행 × 열 | FET과 저항의 반복 수 | 소자마다 이웃한 짝 | 코어 |
+|---|---|---|---|---|
+| 64 | 8 × 8 | 1, L = 0.18 µm 제외 | – | 0.48 × 0.36 mm |
+| 128 | 16 × 8 | 2 | – | 0.53 × 0.58 mm |
+| 256 | 16 × 16 | 4 | – | 0.95 × 0.58 mm |
+| 512 | 32 × 16 | 8 | 3 | 1.03 × 1.02 mm |
+| 1024 | 32 × 32 | 16 | 6 | 1.97 × 1.03 mm |
+
+`sim/sizes.py`가 크기마다 디코더, 전류 오차, 커패시터 오차를 확인합니다. 설정 파일은 `configs/array*.yaml`이며, 소자를 바꾸려면 하나를 복사해서 고치세요.
 
 ## 바꾸는 방법
 
@@ -41,7 +57,8 @@ GDS 파일은 이 레포에 두지 않습니다. `scripts/check_layout.py`로 �
 | 소자 크기, 종류, 배열 크기 변경 | `configs/*.yaml` |
 | W와 L 조합을 한 번에 배치 | 유닛에 `sweep: {w: [...], l: [...]}` |
 | 같은 소자를 여러 번 배치 | 유닛에 `repeat: n` |
-| open 칸 배치 변경 | `array.open_per_column` (기본 true: 열마다 0번 행이 open 칸) |
+| open 칸 배치 변경 | `array.open_per_column` (기본 true: 열마다 open 칸 하나, `monitors`를 쓰면 FET 열에서는 표준 MOS로 바뀜) |
+| 배열이 스스로 상태를 점검하게 하기 | `array.spread: true`로 두면 [자가 점검](#자가-점검)에 맞춰 유닛을 흩어 놓습니다. 끄면 목록 순서대로 놓이고 open 칸은 0번 행에 옵니다 |
 | 스위치 강도 변경 | `switch.force` (칸마다), `switch.column` (열마다). 슬라이스 병렬 개수 |
 | 새 PDK 소자 모델 추가 | `muxts/primitives.py`의 표 |
 | 새 유닛 종류 추가 | `muxts/units.py`에 클래스 추가 후 `UNITS`에 등록, `config.py`의 `UNIT_TYPES`에 이름 추가 |
@@ -56,9 +73,10 @@ GDS 파일은 이 레포에 두지 않습니다. `scripts/check_layout.py`로 �
 | `cells.py` | INV, NAND, T-gate, 레벨시프터 |
 | `units.py` | 테스트 유닛. 모두 같은 포트를 씀 |
 | `decoder.py`, `array.py` | 디코더 생성, 주소 배정과 버스 연결 |
+| `arrange.py`, `health.py` | 자가 점검용 배치, 점검 측정 목록, 고장 진단 |
 | `characterize.py`, `headroom.py` | 스위치 Ron과 DUT 전류 측정, 헤드룸 판정 |
 | `build.py` | 출력 파일과 disclaimer 작성 |
-| `layout/` | 코어 GDS. `core.py`가 전체 조립, `switch.py`가 스위치, `logic.py`가 로직 배선, `dut.py`가 소자 배치, `verify.py`가 DRC와 LVS, `wires.py`가 배선 저항 계산 |
+| `layout/` | 코어 GDS. `core.py`가 전체 조립, `switch.py`가 스위치, `logic.py`가 로직 배선, `dut.py`가 소자 배치, `verify.py`가 DRC와 LVS, `antenna.py`와 `latchup.py`가 안테나 비율, 탭 거리, 금속 밀도 검사, `wires.py`가 배선 저항 계산 |
 
 드레인 버스는 2단입니다. 가로 간선에서 열 스위치를 거쳐 선택한 열로만 이어지므로 다른 열의 누설이 패드로 오지 않습니다. 주소는 `열 << 행 비트 수 | 행`입니다.
 
@@ -80,6 +98,24 @@ GDS 파일은 이 레포에 두지 않습니다. `scripts/check_layout.py`로 �
 
 `sfn`과 `sfp`는 반드시 분리합니다. PMOS는 소스를 2.8 V로 올려 측정하는데, 버스를 합치면 꺼져 있는 1.8 V NMOS의 게이트와 소스 사이에 2.8 V가 걸립니다.
 
+## 자가 점검
+
+`array.spread: true`이면(`array256.yaml`에서 사용) 소자 데이터를 믿기 전에 DC 측정만으로 구조가 정상인지 확인할 수 있습니다.
+
+- 열마다 한 칸은 누설 보정에 쓰는 기준 칸입니다. 이 칸들은 대각선에 놓여 열마다, 행마다 하나씩 있습니다. 모두 0번 행에 두면 0번 행 선이 끊어져도 드러나지 않습니다.
+- `monitors`는 FET만 있는 열의 기준 칸에 표준 MOS를 넣습니다. 켜면 칩 안의 산포를 보여주고, 끄면 open 칸을 대신합니다. 끈 상태의 누설은 125 °C에서 0.2 nA 미만이고, SF 125 °C에서 보정한 전류의 오차는 실제 open을 쓴 경우와 같습니다. 저항이나 커패시터가 있는 열은 open 칸을 그대로 둡니다.
+- 같은 소자는 서로 다른 행에 놓이고, FET과 커패시터는 열도 서로 다릅니다. 긴 저항은 면적을 줄이려고 3개 열에 모읍니다.
+- 주소가 1비트 다른 칸끼리는 전류가 뚜렷하게 다른 소자를 둡니다. 주소선이 고착되면 측정값이 바뀝니다.
+- `array.pairs`는 흩어 놓은 반복 소자에 더해, 같은 열의 이웃한 칸에 같은 소자를 짝으로 놓습니다. 값은 소자마다 둘 짝의 수입니다. 짝 안의 차이에는 칩 전체의 경향이 섞이지 않으므로 칸마다 무작위로 생기는 차이가 드러납니다. 이 차이는 보정할 수 없고 산포로만 나타낼 수 있습니다. 짝이 되는 칸은 `address_map.csv`의 `pair_slot`에 있고, 두 소자는 약 28 µm 떨어져 있습니다.
+
+`python -m muxts health configs/array256.yaml`은 측정마다 바이어스, 기대 전류, 허용 범위를 적은 `health_check.csv`를 만듭니다. 전류 제한은 5 mA로 두고 다음 순서로 측정하세요.
+
+1. `quick` 행을 측정합니다. 모델에 넣은 주소, 행, 열, 게이트, 힘 경로의 고착, 단락, 단선이 하나라도 있으면 드러납니다. 모두 범위 안이면 본 측정으로 넘어갑니다.
+2. 범위를 벗어난 값이 있으면 측정값을 `health.diagnose`에 넣습니다. 원인이 되는 선을 알려주거나, 그 칸 자체가 나쁘다고 알려줍니다.
+3. `short` 칸에서 `df`에서 `sfn`으로 1 mA를 흘립니다. `ds`와 `ss`의 전압이 같아야 하고, 패드 전압과 sense 전압의 차이를 전류로 나누면 경로 저항입니다. 다른 칸도 측정하면서 같은 방법으로 볼 수 있습니다.
+
+기대값과 두 배 넘게 차이 나야 이상으로 봅니다. 그보다 작은 스위치 열화는 빠른 점검이 아니라 3번의 경로 저항에서 보입니다. 여러 고장이 겹친 경우는 다루지 않습니다. 주소선 둘의 단락은 위치를 찾아내지만, 측정값이 "low wins"와 "high wins"에 똑같이 맞을 수 있습니다.
+
 ## 헤드룸과 disclaimer
 
 T-gate의 Ron은 전원 중간 부근에서 가장 커집니다. `headroom.py`는 5개 코너, 3개 온도, VSW ±10% 중 가장 나쁜 Ron으로 유닛마다 필요한 패드 전압을 계산합니다.
@@ -92,12 +128,14 @@ T-gate의 Ron은 전원 중간 부근에서 가장 커집니다. `headroom.py`�
 ### 항상 적용되는 한계
 
 - sense 루프가 열리면 1.8 V DUT에 과전압이 걸릴 수 있습니다. 슬롯을 켜기 전에 SMU 전압 제한을 설정하세요.
-- 꺼진 슬롯들의 누설 합이 최소 측정 전류를 정합니다. 반드시 **같은 열**의 open 슬롯 값을 빼세요. 다른 열의 누설은 열 스위치가 끊으므로 열마다 값이 다릅니다. 수치는 `sim/report.py`가 만드는 `reports/summary.md`에 있습니다.
-- 작은 커패시턴스는 버스 기생에 묻힙니다. 같은 열의 open 슬롯 값을 빼세요. 125 °C에서 약 0.5 pF보다 작은 커패시터는 1 MHz로 재세요. 256칸에서 100 kHz로 재면 누설 때문에 오차가 2 %를 넘습니다.
+- 꺼진 슬롯들의 누설 합이 최소 측정 전류를 정합니다. 반드시 게이트를 끈 상태로 **같은 열**의 기준 칸 값을 빼세요. 기준 칸은 open 칸이거나, 표준 MOS가 그 자리에 있는 열에서는 L이 0.5 µm 이상인 같은 종류의 다른 FET입니다. `array.column_open`과 `address_map.csv`의 `baseline_slot` 열이 알려줍니다. 다른 열의 누설은 열 스위치가 끊으므로 열마다 값이 다릅니다. 수치는 `sim/report.py`가 만드는 `reports/summary.md`에 있습니다.
+- 작은 커패시턴스는 버스 기생에 묻힙니다. 같은 열의 open 슬롯 값을 빼세요. 125 °C에서는 커패시터를 1 MHz로 재세요. 최악 코너(SF 125 °C, 256칸)에서 100 kHz로 재면 누설 때문에 20 × 20 µm MiM은 6 %, 5 × 20 µm MiM은 35 % 틀립니다.
 - 주소는 `en`이 low일 때만 바꾸세요. high에서 바꾸면 두 DUT가 동시에 연결됩니다.
 - PMOS를 측정할 때 `sfn`은 0 V로 두세요.
 - NMOS 바디는 기판에 고정됩니다. `dnw: true`는 바디를 소스에 묶지만 deep n-well 다이오드는 모델링하지 않습니다.
 - `guard_ring`은 표시용입니다. 레이아웃은 FET과 저항에 항상 가드링을 그립니다.
 - sense 탭은 소자의 금속 1, 2에 붙습니다. PDK 소자 셀 안의 컨택과 local interconnect 저항은 측정값에 남습니다. 칸별 값은 `sim/postlayout.py`가 `reports/data/postlayout.json`에 적습니다.
+- FET을 스윕할 때는 장비가 sense 패드에서 VDS를 맞추게 하세요. force 패드에 전압만 걸면 접선법 Vt가 최대 16 mV, Ron이 34 % 달라집니다(TT 27 °C). `reports/extraction.md`를 보세요.
+- 약 100 °C를 넘으면 꺼진 sense 스위치 전체의 누설 때문에 sense 전압이 밀립니다. 가장 나쁜 코너에서 512칸은 약 1 mV, 1024칸은 약 2 mV입니다. 기준 FET을 게이트를 끈 채로 선택해 sense 전압과 force 전압의 차이를 읽고, 이후 측정값에서 빼세요. 크기별 효과는 `reports/summary.md`에 있습니다.
 - open 슬롯을 빼고 1 µA 이상이면 추가 오차는 TT 27 °C, SS 125 °C, FF -40 °C에서 FET 1 %, 저항 0.5 % 이내입니다. SF 125 °C에서는 고저항이 가장 작은 전류에서 0.5 %를 넘습니다. 빼지 않으면 125 °C의 작은 전류는 수십 % 틀릴 수 있습니다.
 - 모든 결과는 SPICE 모델 기반입니다. 미스매치와 실리콘 검증은 포함하지 않습니다.

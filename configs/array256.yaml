@@ -1,9 +1,11 @@
-# 16 x 16 array. Row 0 of every column is the open slot of that column, so 240 slots are
-# left for devices. Every size is placed four times to show device-to-device spread.
-# There is no short slot: pad voltage minus sense voltage gives the path resistance of any
-# slot while it is measured. The order keeps the longest resistors in the last two columns.
+# 16 x 16 array that can check itself with DC readings (array.spread, see muxts/arrange.py).
+# One slot of every column is the baseline: an open slot in the three columns of resistors and
+# capacitors, a standard FET (monitors) in the 13 columns of FETs. Switched off, the standard FET
+# leaks so little that it replaces the open slot; switched on, it shows the spread over the chip.
+# Of the other 240 slots, FETs and resistors appear four times in different rows, MiM capacitors
+# three times. The four short slots show the force and sense paths without a device.
 name: muxts256
-array: {rows: 16, cols: 16}
+array: {rows: 16, cols: 16, spread: true}
 units:
   - type: fet            # 96
     model: nfet_01v8
@@ -13,11 +15,15 @@ units:
     model: pfet_01v8
     sweep: {w: [0.42, 1, 2, 5], l: [0.15, 0.18, 0.25, 0.5, 1, 2]}
     repeat: 4
-  - type: cap            # 16
+  - type: cap            # 12
     model: cap_mim_m3_1
     l: 20
     sweep: {w: [5, 10, 20, 30]}
-    repeat: 4
+    repeat: 3
   - type: res            # 32
     sweep: {model: [res_high_po_0p35, res_xhigh_po_0p35], l: [10, 20, 40, 80]}
     repeat: 4
+  - {type: short, repeat: 4}
+monitors:                # take turns: 7 NMOS, 6 PMOS
+  - {type: fet, model: nfet_01v8, w: 2, l: 0.5}
+  - {type: fet, model: pfet_01v8, w: 2, l: 0.5}

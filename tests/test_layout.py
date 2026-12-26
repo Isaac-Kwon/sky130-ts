@@ -97,3 +97,33 @@ def test_undrawable_units_are_errors(tmp_path, unit, text):
     c = config.parse({"units": [unit, {"type": "open"}]})
     with pytest.raises(LayoutError, match=text):
         core.build(c, tmp_path)
+
+
+def _gds(path, *rects):
+    import klayout.db as kdb
+    ly = kdb.Layout()
+    top = ly.create_cell("t")
+    for layer, *box in rects:
+        top.shapes(ly.layer(*layer)).insert(kdb.DBox(*box))
+    ly.write(str(path))
+    return path
+
+
+def test_latchup_check_measures_the_distance_to_the_tap(tmp_path):
+    from muxts.layout import latchup
+
+    def nmos_and_tap(gap):
+        return _gds(tmp_path / f"{gap}.gds", ((65, 20), 0, 0, 1, 1), ((93, 44), -.2, -.2, 1.2, 1.2),
+                    ((65, 44), 1 + gap, 0, 2 + gap, 1), ((94, 20), .8 + gap, -.2, 2.2 + gap, 1.2),
+                    ((66, 44), 1.4 + gap, .4, 1.57 + gap, .57))
+    assert latchup.untapped(nmos_and_tap(10)) == 0
+    assert latchup.untapped(nmos_and_tap(10), latchup.NEAR) == 1
+    assert latchup.untapped(nmos_and_tap(20)) == 1
+
+
+def test_density_check_finds_a_solid_plate(tmp_path):
+    from muxts.layout import latchup
+    gds = _gds(tmp_path / "d.gds", ((68, 20), 0, 0, 60, 60), ((69, 20), 0, 0, 200, 10))
+    res = latchup.dense_windows(gds)
+    assert res["m1"] == {"highest": 1.0, "above": 1}
+    assert res["m2"] == {"highest": 0.2, "above": 0}

@@ -117,13 +117,13 @@ def big_section(t3: dict, ck: Checks) -> list[str]:
            f"largest predicted drop {max(v.drop for v in dc):.2f} V, limit {cfg.headroom.max_drop} V")
     md = ["", "### 256 slots", "", "Slots simulated in the complete array: the first device, and the farthest copy "
           "of the strongest NMOS, the strongest PMOS and the lowest resistor.", "",
-          "| Slot | DUT | Condition | As measured | Open slot subtracted | Drop seen | Predicted drop |",
+          "| Slot | DUT | Condition | As measured | Baseline subtracted | Drop seen | Predicted drop |",
           "|---|---|---|---|---|---|---|"]
     for r in t3["dc"]:
         md.append(f"| {r['slot']} | {r['label']} | {cond(r['case'])} | {100 * r['err_raw']:.2f} % | "
                   f"{100 * r['err']:.3f} % | {r['drop']:.3f} V | {every[r['slot']].drop:.3f} V |")
     for kind in ("fet", "res"):
-        judge(ck, f"256 slots: {kind} current error above 1 µA, open slot subtracted", t3["dc"], kind)
+        judge(ck, f"256 slots: {kind} current error above 1 µA, baseline subtracted", t3["dc"], kind)
     for c in dict.fromkeys(tuple(r["case"]) for r in t3["dc"]):
         rs = [r for r in t3["dc"] if tuple(r["case"]) == c]
         e, need = max(r["err_raw"] for r in rs), max(r["i_raw_1pct"] for r in rs)
@@ -146,28 +146,101 @@ def big_section(t3: dict, ck: Checks) -> list[str]:
             w = worst.setdefault(x["label"], [0, 0])
             w[:] = max(w[0], x["err"]), max(w[1], y["err"])
         md += [f"| {k} | {cond(a['case'])} | {100 * v[0]:.3f} % | {100 * v[1]:.3f} % |" for k, v in worst.items()]
-    ck.add("256 slots: baseline sweeps settled", t3["unsettled"] <= 0.01 * t3["points"],
+    ck.add("256 slots: sweeps settled", t3["unsettled"] <= 0.01 * t3["points"],
            f"{t3['unsettled']} of {t3['points']} points dropped as unsettled, limit 1 %")
     base = ", ".join(f"{c['open'] * 1e12:.1f} pF ({cond(c['case'])})" for c in slow)
     return md + ["", f"Capacitance of the empty path: {base}."]
 
 
+def health_section(ck: Checks) -> list[str]:
+    """Self check with DC readings, from sim/health.py."""
+    h = read("health")
+    ck.add("Self check: every modelled single fault changes a reading and is told apart",
+           not h["missed"] and not h["twins"], f"{h['faults']} faults, at least {h['least']} readings each")
+    bad = [r for r in h["runs"] if r["fault"]]
+    good = [r for r in h["runs"] if not r["fault"]]
+    line = lambda name: name.split(",")[0]  # which side of a short wins does not matter
+    ck.add("Self check: the broken line is named for faults put into the full circuit",
+           all({line(g) for g in r["guess"]} == {line(r["fault"])} for r in bad), f"{len(bad)} faults, {h['locate']} readings each")
+    ck.add("Self check: a healthy array raises no alarm in any corner", all(not r["wrong"] for r in good),
+           f"{len(good)} conditions")
+    md = ["", "## Self check", "", f"{h['slots']} slots, DC readings only. Quick check: {h['quick']} readings. Naming the "
+          f"fault: {h['locate']}. Complete list: {h['all']}.", "",
+          "| Circuit | Condition | Readings out of range | Diagnosis |", "|---|---|---|---|"]
+    return md + [f"| {r['fault'] or 'healthy'} | {cond(r['case'])} | {r['wrong']} of {h['locate']} | "
+                 f"{', '.join(r['guess']) or 'no fault'} |" for r in h["runs"]] + [
+        "", "![Slots](slots256.png)"]
+
+
+def sizes_section(ck: Checks) -> list[str]:
+    """The other ready-made sizes, from sim/sizes.py."""
+    data = characterize.load(ROOT / "data" / "characterization.json")
+    md = ["", "## Other sizes", "", "Hardest devices of each array: the strongest FETs, the lowest and the highest resistor and "
+          "the weakest PMOS, each in its farthest copy, baseline subtracted, above 1 µA and 10 mV across the device. At −40 °C the units of the "
+          "other columns are left out, as for 256 slots. Capacitors at 1 MHz.", "",
+          "| Slots | Largest predicted drop | Decoder runs, errors | FET error, three conditions | Resistor | Capacitor | "
+          "FET error, sf 125 °C | Resistor | Capacitor |", "|---|---|---|---|---|---|---|---|---|"]
+    for n, r in read("sizes").items():
+        c = config.load(n)
+        v = [x for s in array.slots(c) if (x := headroom.assess(s.unit.spec, c, data)).status != "N/A"]
+        ck.add(f"{n} slots: every DUT has enough headroom", all(x.status == "PASS" for x in v),
+               f"largest predicted drop {max(x.drop for x in v):.2f} V, limit {c.headroom.max_drop} V")
+        dec, dc, cap = r["decoder"], r["currents"], cap_rows(r["capacitors"])
+        wrong = sum(len(x["errors"]) for x in dec)
+        ck.add(f"{n} slots: decoder selects one slot at a time", not wrong and all(x["max_on"] == 1 for x in dec),
+               f"{len(dec)} runs, {dec[0]['visited']} slots visited")
+        ck.add(f"{n} slots: full bias reached, sweeps settled",
+               all(x["full_bias"] for x in dc["dc"]) and dc["unsettled"] <= 0.01 * dc["points"],
+               f"{len(dc['dc'])} runs, {dc['unsettled']} of {dc['points']} points dropped")
+        worst = []
+        for kind, rows in (("fet", dc["dc"]), ("res", dc["dc"]), ("cap", cap)):
+            judge(ck, f"{n} slots: {kind} error, baseline subtracted", rows, kind)
+            worst.append([100 * max(x["err"] for x in rows if x["kind"] == kind and (x["case"][0] == "sf") == sf)
+                          for sf in (False, True)])
+        md.append(f"| {n} | {max(x.drop for x in v):.2f} V | {len(dec)}, {wrong} | "
+                  + " | ".join(f"{w[sf]:.3f} %" for sf in (0, 1) for w in worst) + " |")
+    md += ["", "At 125 °C the leakage of all off sense switches flows through the one sense switch that is on and shifts the "
+           "sensed voltages. The shift grows with the number of slots. It can be read as sense minus force voltage with the "
+           "baseline FET selected and switched off, and then be subtracted. Strongest PMOS, sf 125 °C, at 0.1 V:", "",
+           "| Slots | Shift at the drain | Shift at the source | Error as sensed | Shift subtracted |", "|---|---|---|---|---|"]
+    for n, r in read("sizes").items():
+        o = r["offsets"][0]
+        plain = next(x["err"] for x in r["currents"]["dc"] if x["slot"] == o["slot"] and x["case"][0] == "sf")
+        md.append(f"| {n} | {o['drain_mv']:.2f} mV | {o['source_mv']:.2f} mV | {100 * plain:.3f} % | {100 * o['err']:.3f} % |")
+        ck.add(f"{n} slots: error with the sense shift subtracted, sf 125 °C", o["err"] <= LIMITS["fet"],
+               f"{100 * o['err']:.3f} %, limit 1 %")
+    return md
+
+
 def layout_section(ck: Checks, cfg) -> list[str]:
     """Checks of the drawn core, from check_layout.py and postlayout.py."""
     lay, post = read("layout"), read("postlayout")
-    md = ["", "## Layout", "", "Core without pads, ESD, density fill or a final antenna check. "
-          "DRC is Magic's full rule deck, LVS is Netgen.", "",
-          "| Core | Size | DRC errors | LVS |", "|---|---|---|---|"]
+    big = config.load(ROOT / "configs" / "array256.yaml")
+    md = ["", "## Layout", "", "Core without pads, ESD or density fill. DRC uses two independent rule sets: Magic's, "
+          "and the PDK's KLayout deck (feol, beol, offgrid, floating_met). LVS is Netgen. The tap distance and "
+          "density limits come from SkyWater's latch-up and metal rules.", "",
+          "| Core | Size | DRC, Magic | DRC, KLayout | Antenna | Over 15 µm from a tap | "
+          "Over 6 µm from a tap | Densest 50 µm window | LVS |", "|---|---|---|---|---|---|---|---|---|"]
     for r in lay:
-        md.append(f"| {r['slots']} slots | {r['width_um']:.0f} × {r['height_um']:.0f} µm | "
-                  f"{r['drc_errors']} | {r['lvs_result']} |")
-        ck.add(f"Layout {r['slots']} slots: DRC clean and LVS match", not r["drc_errors"] and r["lvs_match"],
-               f"{r['drc_errors']} errors, {r['lvs_result']}")
+        metal, dens = max(((k, d["highest"]) for k, d in r["metal_windows"].items()), key=lambda x: x[1])
+        md.append(f"| {r['slots']} slots | {r['width_um']:.0f} × {r['height_um']:.0f} µm | {r['drc_errors']} | "
+                  f"{r['klayout_errors']} | {r['antenna_errors']} | {r['beyond_15um_from_tap']} | "
+                  f"{r['beyond_6um_from_tap']} | {100 * dens:.0f} % ({metal}) | {r['lvs_result']} |")
+        name = f"Layout {r['slots']} slots:"
+        ck.add(f"{name} DRC clean in Magic and KLayout, LVS match",
+               not (r["drc_errors"] or r["klayout_errors"]) and r["lvs_match"],
+               f"{r['drc_errors']} and {r['klayout_errors']} errors, {r['lvs_result']}")
+        ck.add(f"{name} antenna ratios", not r["antenna_errors"], f"{r['antenna_errors']} nets above the limit")
+        ck.add(f"{name} metal density in 50 µm windows", not any(d["above"] for d in r["metal_windows"].values()),
+               f"highest {100 * dens:.0f} %, limit 77 %")
+        ck.add(f"{name} taps within 15 µm of every source and drain", not r["beyond_15um_from_tap"],
+               f"{r['beyond_15um_from_tap']} areas beyond")
+        ck.add(f"{name} taps within 6 µm, needed near diffusion wired to a pad", not r["beyond_6um_from_tap"],
+                f"{r['beyond_6um_from_tap']} areas beyond")
         if "self_test" in r:
             ck.add("Layout checks notice faults put in on purpose", all(r["self_test"].values()),
                    f"{len(r['self_test'])} faults")
-    data = characterize.load(ROOT / "data" / "characterization.json")
-    big = config.load(ROOT / "configs" / "array256.yaml")
+
     md += ["", "### With extracted resistance and capacitance", "",
            "Capacitance and decoder checks use the circuit extracted from the GDS. Magic also counts plain metal "
            "capacitance between the plates of each MiM capacitor, on top of the device itself; that part "
@@ -182,34 +255,96 @@ def layout_section(ck: Checks, cfg) -> list[str]:
         md.append(f"| {c.slots} | {d:.1f} Ω | {c.r_bus_max:.1f} Ω | {so:.1f} Ω | {c.r_bus_max:.1f} Ω |")
         ck.add(f"Layout {c.slots} slots: bus resistance below the model", max(d, so) <= c.r_bus_max,
                f"{max(d, so):.1f} Ω, model {c.r_bus_max:.1f} Ω")
-    md += ["", "Error against the bare device model, open slot subtracted. The sense taps sit on metal 1 and 2, so "
-           "the contacts and local interconnect inside the PDK's device cell remain in the "
-           "measurement, as with any probed device. The model does not contain them.", "",
-           "| Slots | Slot | DUT | Condition | Generated wiring | Plus contacts in the device cell | "
-           "Contact and wiring resistance, drain + source |", "|---|---|---|---|---|---|---|"]
-    worst = {}
+
+    md += ["", "Supply nets, from the pin to one transistor. Between two address changes only the standing current flows. "
+           "While the address changes, current spikes of about 1 to 3 ns charge the select lines; the decoder "
+           "was therefore also run with the highest resistance of each net in series with the whole circuit, "
+           "which is pessimistic.", "",
+           "| Slots | Net | Median resistance | Highest | Standing current | Drop at rest | "
+           "Current spike | Spike with the resistance in series |", "|---|---|---|---|---|---|---|---|"]
     for c in (cfg, big):
-        for m, f in zip(post[f"dc{c.slots}_metal"], post[f"dc{c.slots}_all"]):
-            k = post["wires"][c.name]["all"][str(m["slot"])]
-            md.append(f"| {c.slots} | {m['slot']} | {m['label']} | {cond(m['case'])} | {100 * m['err']:.3f} % | "
-                      f"{100 * f['err']:.3f} % | {k['k_drain'] + k['k_source']:.1f} Ω |")
-            for plane, r in (("metal", m), ("all", f)):
-                worst[plane, r["kind"]] = max(worst.get((plane, r["kind"]), 0), r["err"])
+        runs, loaded = post[f"decoder{c.slots}"], post[f"decoder{c.slots}_supply"]
+        rest = 0
+        for net, r in post["wires"][c.name]["supply"].items():
+            st, pk, pk_r = max(x["standing"][net] for x in runs), *(
+                max(x["peak"][net] for x in block) for block in (runs, loaded))
+            rest = max(rest, st * r["highest"])
+            md.append(f"| {c.slots} | {net} | {r['median']:.1f} Ω | {r['highest']:.1f} Ω | {1e6 * st:.2g} µA | "
+                      f"{1e6 * st * r['highest']:.2g} µV | {1e3 * pk:.1f} mA | {1e3 * pk_r:.1f} mA |")
+        ck.add(f"Layout {c.slots} slots: decoder works with the supply resistance in series",
+               all(r["max_on"] == 1 and not r["errors"] for r in loaded),
+               f"{len(loaded)} runs; drop at rest at most {1e6 * rest:.2g} µV")
+
+    md += ["", "Error against the bare device model, baseline subtracted, largest over the slots of each kind. The "
+           "sense taps sit on metal 1 and 2, so the contacts and local interconnect inside the PDK's device cell "
+           "remain in the measurement, as with any probed device. The model does not contain them. "
+           "At −40 °C the 256-slot runs leave out the other columns, whose leakage is negligible there; eight "
+           "devices were also run in the full array to confirm that.", "",
+           "| Slots | Kind | Condition | DUTs | From the array and generated wiring | Plus contacts in the device cell | "
+           "Worst DUT |", "|---|---|---|---|---|---|---|"]
+    count, stray = 0, [0, 0]
+    limit = {}
+    for c in (cfg, big):
+        keys = ["dc20"] if c is cfg else [k for k in post if k.startswith("dc256_")]
+        for block in (post[k] for k in keys):
+            for plane in block.values():
+                stray[0] += plane["unsettled"]
+                stray[1] += plane["points"]
+            full = block["all"]["dc"]
+            pairs = list(zip(block["metal"]["dc"] if "metal" in block else [None] * len(full), full))
+            count += len(pairs)
+            for case in dict.fromkeys(tuple(f["case"]) for f in full):
+                for kind in ("fet", "res"):
+                    rs = [(m, f) for m, f in pairs if tuple(f["case"]) == case and f["kind"] == kind]
+                    if not rs:
+                        continue
+                    em = max((m["err"] for m, _ in rs if m), default=None)
+                    f = max((f for _, f in rs), key=lambda r: r["err"])
+                    md.append(f"| {c.slots} | {kind} | {cond(case)} | {len(rs)} | "
+                              f"{'not run' if em is None else f'{100 * em:.3f} %'} | "
+                              f"{100 * f['err']:.3f} % | {f['label']} |")
+                    # The metal-only run of the large array leaves out the other columns' leakage, so the
+                    # verdict on the array itself uses the smaller array and the runs in big_section.
+                    sf = case[0] == "sf"          # the extra corner, see judge()
+                    limit["metal", kind, sf] = max(limit.get(("metal", kind, sf), 0), em or 0)
+                    limit["all", kind] = max(limit.get(("all", kind), 0), f["err"])
+            ok = all(r["full_bias"] for p in pairs for r in p if r)
+            ck.add(f"Layout {c.slots} slots: full bias reached, {', '.join(dict.fromkeys(f['case'][0] for f in full))}",
+                   ok, f"{len(pairs)} runs")
     for kind in ("fet", "res"):
-        e, lim = worst["metal", kind], LIMITS[kind]
-        ck.add(f"Layout: {kind} current error from the generated wiring", e <= lim, f"{100 * e:.3f} %, limit {100 * lim:g} %")
-        e = worst["all", kind]
+        lim = LIMITS[kind]
+        for sf in (False, True):
+            e = limit["metal", kind, sf]
+            (ck.note if sf else ck.add)(f"Layout: {kind} current error from the generated wiring"
+                                        + ", extra corner sf 125 °C" * sf, e <= lim, f"{100 * e:.3f} %, limit {100 * lim:g} %")
+        e = limit["all", kind]
         ck.note(f"Layout: the same with the contacts inside the {kind} cell", e <= lim,
                 f"{100 * e:.3f} % against a model without them")
+    pairs = post["check_alone"]
+    gap = max(abs(r["alone"] - r["full"]) for r in pairs)
+    ck.add("Layout 256 slots: leaving out the other columns at -40 °C changes nothing that matters", gap <= 1e-3,
+           f"error differs by at most {100 * gap:.3f} % of the reading, {len(pairs)} devices, {cond(pairs[0]['case'])}")
+    ck.add("Layout: sweeps settled", stray[0] <= 0.01 * stray[1],
+           f"{stray[0]} of {stray[1]} points dropped as unsettled, limit 1 %")
+
+    md += ["", "| Slots | Condition | Capacitor error at 100 kHz | At 1 MHz | Empty path with wiring |",
+           "|---|---|---|---|---|"]
     for c in (cfg, big):
-        rows = [r for r in post["cap"] if r["slots"] == c.slots]
-        e = max(x["err"] for r in rows for x in r["rows"])
-        ck.add(f"Layout {c.slots} slots: capacitor error after open subtraction", e <= LIMITS["cap"],
-               f"{100 * e:.3f} %, limit 2 %")
-        md += ["", f"Capacitance of the empty path with wiring, {c.slots} slots: {rows[0]['open'] * 1e12:.2f} pF."]
-    d = post["decoder"]
-    ck.add("Layout: decoder selects one slot at a time with wire capacitance",
-           all(r["max_on"] == 1 and not r["errors"] for r in d), f"{len(d)} runs, {cfg.slots} slots")
+        rows = post[f"cap{c.slots}"]
+        worst = {(tuple(r["case"]), r["freq"]): max(x["err"] for x in r["rows"]) for r in rows}
+        for r in rows:
+            if r["freq"] == 1e6:
+                k = tuple(r["case"])
+                md.append(f"| {c.slots} | {cond(k)} | {100 * worst[k, 1e5]:.3f} % | {100 * worst[k, 1e6]:.3f} % | "
+                          f"{r['open'] * 1e12:.2f} pF |")
+        for f, name in ((1e6, "1 MHz"), (1e5, "100 kHz")):
+            e = max(v for k, v in worst.items() if k[1] == f)
+            (ck.add if f == 1e6 else ck.note)(f"Layout {c.slots} slots: capacitor error after open subtraction, {name}",
+                                              e <= LIMITS["cap"], f"{100 * e:.3f} %, limit 2 %")
+    for c in (cfg, big):
+        d = post[f"decoder{c.slots}"]
+        ck.add(f"Layout {c.slots} slots: decoder selects one slot at a time with wire capacitance",
+               all(r["max_on"] == 1 and not r["errors"] for r in d), f"{len(d)} runs, {d[0]['visited']} slots visited")
     return md
 
 
@@ -259,7 +394,7 @@ def main() -> int:
     md += ["## T3. Error added by the multiplexer", "",
            "Difference between the pad current and a bare device at the same sensed voltages, "
            "largest over ID-VG and ID-VD, above 1 µA. Each cell shows the error as measured, then after "
-           "subtracting the open slot of the same column.", "",
+           "subtracting the baseline slot of the same column (open, or in the 256-slot array a MOS that is switched off).", "",
            "| Slot | DUT | " + " | ".join(cond(c) for c in cases) + " | Largest drop seen | Predicted drop |",
            "|---|---|" + "---|" * (len(cases) + 2)]
     for s in slots:
@@ -269,7 +404,7 @@ def main() -> int:
             md.append(f"| {s.index} | {s.label} | {errs} | {max(r['drop'] for r in rs):.3f} V "
                       f"| {verdict[s.index].drop:.3f} V |")
     for kind in ("fet", "res"):
-        judge(ck, f"T3 {kind} current error above 1 µA, open slot subtracted", t3["dc"], kind)
+        judge(ck, f"T3 {kind} current error above 1 µA, baseline subtracted", t3["dc"], kind)
     for c in cases:
         rs = [r for r in t3["dc"] if tuple(r["case"]) == c]
         e, need = max(r["err_raw"] for r in rs), max(r["i_raw_1pct"] for r in rs)
@@ -290,7 +425,7 @@ def main() -> int:
                       f"{r['c_direct'] * 1e12:.4f} pF | {100 * r['err']:.3f} % | {c['open'] * 1e12:.2f} pF |")
     allc = [r for c in t3["cap"] for r in c["rows"]]
     judge(ck, "T3 capacitor error after open subtraction", cap_rows(t3["cap"]), "cap")
-    ck.add("T3 baseline sweeps settled", t3["unsettled"] <= 0.01 * t3["points"],
+    ck.add("T3 sweeps settled", t3["unsettled"] <= 0.01 * t3["points"],
            f"{t3['unsettled']} of {t3['points']} points dropped as unsettled, limit 1 %")
     spec = {s.index: s.unit.spec for s in slots}
     ratio = [r["c_direct"] / (2e-15 * (u := spec[r["slot"]]).w * u.l * u.m) for r in allc]
@@ -320,6 +455,8 @@ def main() -> int:
     for n in dict.fromkeys(r["slots"] for r in t4["runs"]):
         md.append(f"| {n} | " + " | ".join(f"{r['i_open'] * 1e9:.3g} nA" for r in t4["runs"] if r["slots"] == n) + " |")
 
+    md += health_section(ck)
+    md += sizes_section(ck)
     md += layout_section(ck, cfg)
     ck.add("T4 leakage curves are smooth (no unsettled solver points)",
            all(r["outliers"] == 0 for r in t4["runs"]), f"{sum(r['points'] for r in t4['runs'])} points")

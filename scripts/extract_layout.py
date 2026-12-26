@@ -3,7 +3,7 @@
 usage: python scripts/extract_layout.py CONFIG [--columns 5 11 15] [--out DIR]
 Writes NAME.sim.spice (extracted circuit, ideal wires, all wire capacitance) and
 NAME.wires.json (wire resistances of every DC slot: "all" from the device's local interconnect
-upwards, "metal" from metal 1 upwards)."""
+upwards, "metal" from metal 1 upwards; "supply" has the resistance of the supply nets)."""
 from __future__ import annotations
 
 import argparse
@@ -31,6 +31,8 @@ def main() -> int:
     gds = out / f"{cfg.name}.gds"
     built.layout.write(str(gds))
     with ThreadPoolExecutor() as ex:
+        nets = {net: ex.submit(verify.extract, gds, cfg.name, out / net, True, supply=net)
+                for net in verify.SUPPLIES}
         full, metal = (Wires(p) for p in ex.map(
             lambda local: verify.extract(gds, cfg.name, out / ("all" if local else "metal"), True, local=local),
             (True, False)))
@@ -40,6 +42,7 @@ def main() -> int:
                and (a.columns is None or s.index // cfg.array.rows in a.columns)}
     res = {name: {i: w.slot(i, bus) for i, bus in sources.items()}
            for name, w in (("all", full), ("metal", metal))}
+    res["supply"] = {net: Wires(f.result()).supply(net) for net, f in nets.items()}
     (out / f"{cfg.name}.wires.json").write_text(json.dumps(res, indent=1) + "\n")
     print(out / f"{cfg.name}.sim.spice", len(sources), "slots with wire resistance")
     return 0

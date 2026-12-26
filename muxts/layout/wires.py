@@ -171,6 +171,30 @@ class Wires:
                 "k_drain": nd.drop(slot_out, [dut[0]], [b for _, b in ds], [dut[0]]),
                 "k_source": ns.drop([dut[1]], [source], [dut[1]], [b for _, b in ss])}
 
+    def supply(self, name: str) -> dict[str, float]:
+        """Resistance from the pin of a supply net to its transistors, in ohm: the highest
+        and the median for current drawn at one single transistor finger."""
+        from scipy.sparse import csc_matrix
+        from scipy.sparse.linalg import splu
+
+        # Too many terminals for the dense matrix of Net, so this one stays sparse.
+        at = {name: 0}
+        i, j, g = [], [], []
+        for a, b, r in self.links[name]:
+            if a != b:
+                p, q = at.setdefault(a, len(at)), at.setdefault(b, len(at))
+                s = 1 / max(r, MIN_OHM)
+                i += [p, q, p, q]
+                j += [p, q, q, p]
+                g += [s, s, -s, -s]
+        solve = splu(csc_matrix((g, (i, j)), (len(at),) * 2)[1:, 1:]).solve   # pin at 0 V
+        r = []
+        for t in {f[k] for _, f in self.fets for k in (0, 2) if base(f[k]) == name}:
+            e = np.zeros(len(at) - 1)
+            e[at[t] - 1] = 1
+            r.append(float(solve(e)[at[t] - 1]))
+        return {"highest": max(r), "median": float(np.median(r))}
+
     def simulation_netlist(self, dst: Path) -> None:
         """Write the extracted circuit with ideal wires and all wire capacitance."""
         caps = dict(self.caps)

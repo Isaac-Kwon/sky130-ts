@@ -1,0 +1,24 @@
+# 128 slots, 16 x 8: every FET and resistor 2 times. The arrangement checks itself, see array256.yaml.
+name: muxts128
+array: {rows: 16, cols: 8, spread: true}
+units:
+  - type: fet            # 48
+    model: nfet_01v8
+    sweep: {w: [0.42, 1, 2, 5], l: [0.15, 0.18, 0.25, 0.5, 1, 2]}
+    repeat: 2
+  - type: fet            # 48
+    model: pfet_01v8
+    sweep: {w: [0.42, 1, 2, 5], l: [0.15, 0.18, 0.25, 0.5, 1, 2]}
+    repeat: 2
+  - type: cap            # 4
+    model: cap_mim_m3_1
+    l: 20
+    sweep: {w: [5, 10, 20, 30]}
+    repeat: 1
+  - type: res            # 16
+    sweep: {model: [res_high_po_0p35, res_xhigh_po_0p35], l: [10, 20, 40, 80]}
+    repeat: 2
+  - {type: short, repeat: 4}
+monitors:
+  - {type: fet, model: nfet_01v8, w: 2, l: 0.5}
+  - {type: fet, model: pfet_01v8, w: 2, l: 0.5}

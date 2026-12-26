@@ -50,8 +50,12 @@ class ArrayShape:
     cols: int = 4
     r_trunk: float = 0.3    # ohm per column pitch on the horizontal force trunks
     r_col: float = 0.6      # ohm per row pitch on the vertical force buses
-    open_per_column: bool = True  # row 0 of every column is an open slot, the baseline
-                                  # for that column's own leakage and capacitance
+    open_per_column: bool = True  # every column has an open slot, the baseline for that
+                                  # column's own leakage and capacitance
+    spread: bool = False    # place units so that the array can check itself (arrange.py);
+                            # otherwise they follow the order of the list
+    pairs: int = 0          # with spread: so many pairs of every device sit side by side,
+                            # to measure random mismatch
 
 
 @dataclass(frozen=True)
@@ -81,6 +85,7 @@ class UnitSpec:
                 f":nf{self.nf}:m{self.m}{':dnw' if self.dnw else ''}")
 
 
+QUIET_L = 0.5   # um. FETs at least this long leak less than 0.2 nA at 125 C when off
 UNIT_TYPES = ("fet", "res", "cap", "open", "short")
 
 
@@ -93,6 +98,8 @@ class Config:
     array: ArrayShape = field(default_factory=ArrayShape)
     headroom: Headroom = field(default_factory=Headroom)
     units: tuple[UnitSpec, ...] = ()
+    monitors: tuple[UnitSpec, ...] = ()   # standard FETs that take the open slot's place in
+                                          # columns of FETs, in turn; switched off they are the baseline
 
     @property
     def slots(self) -> int:
@@ -160,21 +167,29 @@ def parse(data: dict) -> Config:
     sections = {"supplies": Supplies, "slice": SwitchSlice, "switch": SwitchSizes,
                 "array": ArrayShape, "headroom": Headroom}
     kw = {k: _build(cls, data.pop(k), k) for k, cls in sections.items() if k in data}
-    raw = data.pop("units", [])
-    if not isinstance(raw, list):
-        raise ConfigError("units: expected a list")
-    units = [_build(UnitSpec, e, f"units[{i}]")
-             for i, entry in enumerate(raw) for e in _expand(entry, f"units[{i}]")]
+    for part in ("units", "monitors"):
+        raw = data.pop(part, [])
+        if not isinstance(raw, list):
+            raise ConfigError(f"{part}: expected a list")
+        kw[part] = tuple(_build(UnitSpec, e, f"{part}[{i}]")
+                         for i, entry in enumerate(raw) for e in _expand(entry, f"{part}[{i}]"))
     if "name" in data:
         kw["name"] = data.pop("name")
     if data:
         raise ConfigError(f"top level: unknown keys {sorted(data)}")
-    cfg = Config(units=tuple(units), **kw)
+    cfg = Config(**kw)
     validate(cfg)
     return cfg
 
 
 def load(path: str | Path) -> Config:
+    """A file, or just the number of slots for one of the ready-made arrays (configs/array256.yaml)."""
+    if str(path).isdigit():
+        ready = Path(__file__).resolve().parent.parent / "configs"
+        sizes = sorted(int(p.stem[5:]) for p in ready.glob("array*.yaml"))
+        if int(str(path)) not in sizes:
+            raise ConfigError(f"no ready-made array of {path} slots; there are {', '.join(map(str, sizes))}")
+        path = ready / f"array{path}.yaml"
     return parse(yaml.safe_load(Path(path).read_text()))
 
 
@@ -206,8 +221,16 @@ def validate(cfg: Config) -> None:
     if not s.vdd <= s.vsp <= vlo:
         raise ConfigError(f"supplies: vsp must be between vdd ({s.vdd} V) and the "
                           f"lowest vsw ({vlo:.2f} V)")
-    for i, u in enumerate(cfg.units):
-        where = f"units[{i}] ({u.type} {u.model})"
+    for u in cfg.monitors:
+        if u.type != "fet" or u.l < QUIET_L:
+            raise ConfigError(f"monitors: {u.type} {u.model} must be a FET with l of at least {QUIET_L}, "
+                              "so that it is quiet when switched off")
+    if cfg.array.pairs < 0 or cfg.array.pairs and not cfg.array.spread:
+        raise ConfigError("array.pairs: must be 0 or more, and needs array.spread")
+    if cfg.monitors and not (cfg.array.spread and cfg.array.open_per_column):
+        raise ConfigError("monitors: need array.spread and array.open_per_column")
+    for where, u in [(f"{part}[{i}] ({u.type} {u.model})", u) for part in ("units", "monitors")
+                     for i, u in enumerate(getattr(cfg, part))]:
         if u.type not in UNIT_TYPES:
             raise ConfigError(f"{where}: type must be one of {UNIT_TYPES}")
         try:
