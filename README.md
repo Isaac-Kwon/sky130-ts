@@ -2,7 +2,7 @@
 
 English | [한국어](README.ko.md)
 
-Generates the SPICE netlist and core GDS of a test structure from a configuration file. NMOS, PMOS, resistor and capacitor devices are selected one at a time and measured through shared pads. The GDS has no pads, ESD protection or density fill, so it cannot be submitted for fabrication as is.
+Generates the SPICE netlist and core GDS of a test structure from a configuration file. NMOS, PMOS, resistor and capacitor devices are selected one at a time and measured through shared pads. The ready-made sizes also come as a chip with probe pads, ESD protection and density fill. A seal ring, a chip ID and the shuttle's own precheck are still missing, so the GDS cannot be submitted for fabrication as is.
 
 ## Usage
 
@@ -25,7 +25,10 @@ sudo apt install klayout                   # second DRC (0.28 tested); set MUXTS
 scripts/setup_layout.sh ~/pdk              # Magic, Netgen and the PDK layout files (hash checked)
 export PDK_ROOT=~/pdk/share/pdk MUXTS_MAGIC=~/pdk/magic/bin/magic MUXTS_NETGEN=~/pdk/netgen/bin/netgen
 python scripts/check_layout.py configs/array256.yaml              # write the GDS, run DRC, antenna and LVS checks
-python scripts/extract_layout.py configs/default.yaml             # parasitic extraction
+python scripts/build_chip.py 256                                  # core with pads, ESD protection and density fill: GDS, checks, extraction
+python sim/chip.py 256 out/muxts256/chip                          # repeat the checks on that chip
+python sim/esd.py                                                 # discharge, clamp and pad leakage simulation
+python scripts/extract_layout.py configs/default.yaml             # parasitic extraction of the core
 python scripts/extract_layout.py configs/array256.yaml            # about 25 minutes
 python sim/postlayout.py out/muxts20/extract out/muxts256/extract  # a few hours; steps can be run one by one
 python sim/extract.py run run256 report            # DC parameters from the simulated readings, reports/extraction.md
@@ -34,19 +37,19 @@ python scripts/draw_layout.py configs/array256.yaml out/muxts256/layout/muxts256
 
 `build` writes the netlist (`.spice`), the address map (`address_map.csv`) and the table of limits (`limits.md`).
 
-GDS files are not kept in this repository. `scripts/check_layout.py` generates them.
+GDS files are not kept in this repository. `scripts/check_layout.py` generates that of the core, `scripts/build_chip.py` that of the chip.
 
 ## Ready-made sizes
 
 Every command takes a configuration file or just a number of slots: `python -m muxts build 1024`. All sizes hold the same devices and differ in the number of copies.
 
-| Slots | Rows × columns | Copies of each FET and resistor | Neighbouring pairs of each device | Core |
-|---|---|---|---|---|
-| 64 | 8 × 8 | 1, without L = 0.18 µm | – | 0.48 × 0.36 mm |
-| 128 | 16 × 8 | 2 | – | 0.53 × 0.58 mm |
-| 256 | 16 × 16 | 4 | – | 0.95 × 0.58 mm |
-| 512 | 32 × 16 | 8 | 3 | 1.03 × 1.02 mm |
-| 1024 | 32 × 32 | 16 | 6 | 1.97 × 1.03 mm |
+| Slots | Rows × columns | Copies of each FET and resistor | Neighbouring pairs of each device | Core | Chip with pads |
+|---|---|---|---|---|---|
+| 64 | 8 × 8 | 1, without L = 0.18 µm | – | 0.48 × 0.36 mm | 1.13 × 0.70 mm |
+| 128 | 16 × 8 | 2 | – | 0.53 × 0.58 mm | 1.13 × 0.93 mm |
+| 256 | 16 × 16 | 4 | – | 0.95 × 0.58 mm | 1.13 × 0.93 mm |
+| 512 | 32 × 16 | 8 | 3 | 1.03 × 1.02 mm | 1.13 × 1.37 mm |
+| 1024 | 32 × 32 | 16 | 6 | 1.97 × 1.03 mm | 2.06 × 1.38 mm |
 
 `sim/sizes.py` checks the decoder, the current error and the capacitor error of each size. The files are `configs/array*.yaml`; copy one to change the devices.
 
@@ -59,6 +62,7 @@ Every command takes a configuration file or just a number of slots: `python -m m
 | Place the same device several times | `repeat: n` on a unit |
 | Change where open slots go | `array.open_per_column` (default true: every column has one open slot; `monitors` replaces it by a standard MOS in columns of FETs) |
 | Let the array check itself | `array.spread: true` spreads the units as described under [Self check](#self-check). Otherwise they follow the order of the list and open slots sit in row 0 |
+| Change pads and ESD protection | `pads:` in the configuration (pad opening, pitch, diode and clamp size). `enabled: false` gives the core only |
 | Change switch strength | `switch.force` (per slot) and `switch.column` (per column), the number of parallel slices |
 | Add a PDK device model | The table in `muxts/primitives.py` |
 | Add a new kind of unit | Add a class in `muxts/units.py`, register it in `UNITS`, and add its name to `UNIT_TYPES` in `config.py` |
@@ -75,8 +79,9 @@ None of these require changes to the decoder or array code. The logic layout is 
 | `decoder.py`, `array.py` | Decoder generation, address assignment and bus connections |
 | `arrange.py`, `health.py` | Self-checking placement, list of check readings, fault diagnosis |
 | `characterize.py`, `headroom.py` | Switch Ron and DUT current characterization, headroom verdicts |
+| `esd.py` | Pad order, pad diodes, input filters, supply clamps |
 | `build.py` | Writes the output files and disclaimers |
-| `layout/` | Core GDS. `core.py` assembles the core, `switch.py` draws switches, `logic.py` routes logic, `dut.py` places devices, `verify.py` runs DRC and LVS, `antenna.py` and `latchup.py` check antenna ratios, tap distance and metal density, `wires.py` computes wire resistance |
+| `layout/` | Core GDS. `core.py` assembles the core, `switch.py` draws switches, `logic.py` routes logic, `dut.py` places devices, `verify.py` runs DRC and LVS, `antenna.py` and `latchup.py` check antenna ratios, tap distance and metal density, `wires.py` computes wire resistance. `pads.py` draws the pad block, `chip.py` joins it to the core, `fill.py` runs the PDK's density fill |
 
 The drain bus has two stages. The horizontal trunk connects only to the selected column through a column switch, so leakage from the other columns does not reach the pad. An address is `column << number of row bits | row`.
 
@@ -97,6 +102,25 @@ These stop with an error: `dnw`, FETs with `nf` or `m` other than 1, resistors w
 | `vdd`, `vsw`, `vss` | 1.8 V, 5 V, ground |
 
 `sfn` and `sfp` must stay separate. PMOS devices are measured with the source raised to 2.8 V. On a merged bus, that would put 2.8 V between gate and source of the unselected 1.8 V NMOS devices.
+
+The pads form one block of 2 × 11 below the core, 60 µm openings at a 100 µm pitch. It is the same for every size, so one probe card fits all:
+
+| Row | Pads from left to right |
+|---|---|
+| Upper | `df` `sfn` `sfp` `ds` `ss` `g` `vss` `vsw` `vdd` `en` `vss` |
+| Lower | `a0` to `a9`, `vss`. Address pads that a size does not need are tied to `vss` |
+
+### ESD protection
+
+- Every signal pad has a diode to `vsw` and one to `vss`. `ds`, `ss`, `g`, `en` and the address pads also have a series resistor of about 600 Ω and a second, small diode pair. `df`, `sfn` and `sfp` carry the device current and have no resistor.
+- Four clamps between `vsw` and `vss` and one between `vdd` and `vss` conduct a discharge.
+- **Switch `vsw` on first and off last.** A pad above `vsw` feeds it through its diode.
+- Raise the supplies in 10 µs or more. A rise within about 1 µs looks like a discharge and turns the clamps on.
+- The target is 1 kV HBM, checked by simulation only (`sim/esd.py`). No measured stress data for these devices are public, so no rating can be given.
+
+### Density fill
+
+`build_chip.py` runs the PDK's `generate_fill.py` and checks the result with `check_density.py`. Fill stays off the devices under test. The PDK's fill leaves local interconnect, metal 5 and, in the large arrays, metal 1 below the limit between the switches, so `fill.py` fills these layers more densely. Beside the wide metal 4 straps of the force pads it takes fill out again, because at most 77 % metal is allowed in any 50 µm window.
 
 ## Self check
 
@@ -137,5 +161,6 @@ The Ron of a T-gate peaks near the middle of its supply range. For each unit, `h
 - The sense taps sit on metal 1 and 2 of the device. The contacts and local interconnect inside the PDK device cell stay in the measurement. `sim/postlayout.py` writes the values of every slot to `reports/data/postlayout.json`.
 - For FET sweeps, let the instrument hold VDS at the sense pads. With plain voltages on the force pads, the tangent Vt moves by up to 16 mV and Ron by 34 % (TT 27 °C). See `reports/extraction.md`.
 - Above about 100 °C the leakage of all off sense switches shifts the sensed voltages, by about 1 mV with 512 slots and 2 mV with 1024 slots in the worst corner. Select the baseline FET with its gate off, read sense minus force voltage, and subtract that from later readings. `reports/summary.md` shows the effect for each size.
+- With pads, the leakage of all off gate switches also flows through the series resistor of the gate pad. With 1024 slots at SF 125 °C this shifts the gate by about 0.8 mV, which is 1.1 % of a subthreshold current and 0.05 % at full current.
 - Above 1 µA and with the open slot subtracted, the added error stays within 1 % for FETs and 0.5 % for resistors in the TT 27 °C, SS 125 °C and FF -40 °C runs. At SF 125 °C, high-value resistors exceed 0.5 % at their lowest currents. Without the subtraction, small currents at 125 °C are off by tens of percent.
 - All results come from SPICE models. Mismatch and silicon verification are not included.

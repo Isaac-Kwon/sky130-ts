@@ -66,6 +66,18 @@ class Headroom:
 
 
 @dataclass(frozen=True)
+class Pads:
+    """Probe pads with ESD protection, two rows below the core (muxts/esd.py). The block is
+    the same for every array size, so one probe card fits all."""
+    enabled: bool = False
+    opening: float = 60.0   # um, side of the glass opening
+    pitch: float = 100.0    # um
+    diode_strips: int = 6   # strips of 2 x 40 um in each diode between a pad and a supply
+    clamp_fingers: int = 20 # 50 um gate fingers of one supply clamp
+    r_input: float = 10.0   # um, length of the 5.73 um wide poly resistor behind sense and input pads
+
+
+@dataclass(frozen=True)
 class UnitSpec:
     type: str
     model: str = ""
@@ -97,6 +109,7 @@ class Config:
     switch: SwitchSizes = field(default_factory=SwitchSizes)
     array: ArrayShape = field(default_factory=ArrayShape)
     headroom: Headroom = field(default_factory=Headroom)
+    pads: Pads = field(default_factory=Pads)
     units: tuple[UnitSpec, ...] = ()
     monitors: tuple[UnitSpec, ...] = ()   # standard FETs that take the open slot's place in
                                           # columns of FETs, in turn; switched off they are the baseline
@@ -165,7 +178,7 @@ def parse(data: dict) -> Config:
         raise ConfigError("top level: expected a mapping")
     data = dict(data)
     sections = {"supplies": Supplies, "slice": SwitchSlice, "switch": SwitchSizes,
-                "array": ArrayShape, "headroom": Headroom}
+                "array": ArrayShape, "headroom": Headroom, "pads": Pads}
     kw = {k: _build(cls, data.pop(k), k) for k, cls in sections.items() if k in data}
     for part in ("units", "monitors"):
         raw = data.pop(part, [])
@@ -221,6 +234,11 @@ def validate(cfg: Config) -> None:
     if not s.vdd <= s.vsp <= vlo:
         raise ConfigError(f"supplies: vsp must be between vdd ({s.vdd} V) and the "
                           f"lowest vsw ({vlo:.2f} V)")
+    pads = cfg.pads
+    if pads.pitch < 100 or not 40 <= pads.opening <= pads.pitch - 40:
+        raise ConfigError("pads: pitch must be at least 100 um, opening between 40 um and pitch - 40 um")
+    if not 4 <= pads.diode_strips <= 8 or not 12 <= pads.clamp_fingers <= 20 or pads.clamp_fingers % 4 or not 5 <= pads.r_input <= 30:
+        raise ConfigError("pads: diode_strips 4 to 8, clamp_fingers 12, 16 or 20, r_input 5 to 30 um")
     for u in cfg.monitors:
         if u.type != "fet" or u.l < QUIET_L:
             raise ConfigError(f"monitors: {u.type} {u.model} must be a FET with l of at least {QUIET_L}, "

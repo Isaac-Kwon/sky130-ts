@@ -16,7 +16,7 @@ from ..decoder import bits_for, decoder
 from ..spice import Subckt
 from . import LayoutError, dut, logic
 from .devices import Library
-from .geom import DBU, PAD, Canvas
+from .geom import Canvas, DBU, FILL_BLOCK, PAD
 from .switch import (Frame, frame_for, join, mid, overlap, rails, substrate_tap, tgate,
                      tgate_width, well)
 
@@ -133,6 +133,9 @@ def slot(layout, lib: Library, cfg: Config, unit, name: str) -> tuple[Canvas, fl
     for net, rail in ((t.sel_x, fr.sel), (t.selb_x, fr.selb)):
         c.rect("m1", net - 0.16, rail[0], last, rail[1])
     right = dut.place(c, lib, fr, unit.spec, end)
+    if cfg.pads.enabled:                    # the chip is filled for density, but not at the devices
+        for key in FILL_BLOCK:
+            c.cell.shapes(layout.layer(*key)).insert(kdb.DBox(end - 0.2, 0.0, right + 0.5, fr.height))
     return c, right
 
 

@@ -27,3 +27,4 @@ units:
 monitors:                # take turns: 7 NMOS, 6 PMOS
   - {type: fet, model: nfet_01v8, w: 2, l: 0.5}
   - {type: fet, model: pfet_01v8, w: 2, l: 0.5}
+pads: {enabled: true}         # probe pads and ESD protection, see scripts/build_chip.py

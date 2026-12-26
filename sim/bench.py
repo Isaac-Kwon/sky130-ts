@@ -6,13 +6,16 @@ from pathlib import Path
 
 import numpy as np
 
-from muxts import array, cells
+from muxts import array, cells, esd, sim
 from muxts.config import Config
 from muxts.spice import Instance, Subckt, num, render
 
 # Default gmin (1e-12 S) would swamp the leakage currents of interest. KLU gives the
 # same answers as the default solver and is much faster on large arrays.
 OPTIONS = ".option gmin=1e-14 abstol=1e-15 reltol=1e-4 klu\n"
+# Tolerances for logic levels and for capacitances at 1 MHz. With those above, runs of the extracted chip stop at an
+# address edge or a singular matrix. Capacitor errors of 256 and 1024 slots differ by at most 0.03 % of the reading.
+LOOSE = ".option gmin=1e-12 abstol=1e-12 reltol=1e-3 klu\n"
 # Current and capacitance comparisons also get 1 TOhm from every node to ground. Without it the floating
 # nodes of off slots keep sweeps of 256 slots from converging. It draws about 2 pA per
 # node, against the 1 uA from which errors are judged. The leakage test runs without it.
@@ -23,6 +26,9 @@ SHUNT = ".option rshunt=1e12 itl2=400\n"
 EXTRACTED: dict[str, Path] = {}
 # Resistance between sense taps and device to put into the generated one, likewise.
 CONTACTS: dict[str, dict[int, tuple[float, float]]] = {}
+# Set to simulate the generated circuit with its pads and ESD protection, with this many ohm between
+# each force pad and the core.
+PADS: float | None = None
 
 
 class Extracted(Subckt):
@@ -40,8 +46,14 @@ class Extracted(Subckt):
 def _top(cfg: Config, column: int | None = None) -> tuple[Subckt, str, list[str]]:
     path = EXTRACTED.get(cfg.name)
     top = Extracted(path) if path else array.array(cfg, contacts=CONTACTS.get(cfg.name), column=column)
+    if PADS is not None and not path:
+        top = esd.chip(cfg, core=top, r_force=PADS)
     addr = [f"a{i}" for i in range(array.address_bits(cfg))]
     return top, f"Xdut {' '.join(top.ports)} {top.name}", addr
+
+
+def _render(top: Subckt) -> str:
+    return sim.plain_diodes(render(top))
 
 
 def _supplies(cfg: Config, vsw: float) -> str:
@@ -55,7 +67,8 @@ SEL_LOAD = 300e-15  # F, above the gate load of one unit's switches
 
 def decoder_job(cfg: Config, vsw: float, vdd: float, corner: str, temp: float,
                 full: bool = False, hold_en: bool = False,
-                visit: list[int] | None = None, r_supply: dict[str, float] | None = None) -> dict:
+                visit: list[int] | None = None, r_supply: dict[str, float] | None = None,
+                options: str = OPTIONS) -> dict:
     """Step through the slots in visit (default: all), EN low around each change. r_supply puts
     resistors between the supplies and the circuit. With hold_en the EN
     line stays high, as a control that the overlap check can fail. Unless full,
@@ -85,7 +98,7 @@ def decoder_job(cfg: Config, vsw: float, vdd: float, corner: str, temp: float,
                 last = v
         return f"V{name} {name} 0 PWL({' '.join(pts)})"
 
-    lines = [render(top), OPTIONS, inst]
+    lines = [_render(top), options, inst]
     for n, v in (("vsw", vsw), ("vdd", vdd), ("vss", 0)):
         r = (r_supply or {}).get(n)
         lines.append(f"V{n} {n}_pad 0 {v}\nR{n} {n}_pad {n} {r}" if r else f"V{n} {n} 0 {v}")
@@ -97,7 +110,9 @@ def decoder_job(cfg: Config, vsw: float, vdd: float, corner: str, temp: float,
         for k in range(len(codes)):
             en += [((k + 0.25) * period, 1), ((k + 0.75) * period, 0)]
     lines.append(pwl("en", en))
-    node = "xdut.{p}{i}" if isinstance(top, Extracted) else "xdut.xu{i}.{p}"
+    node = "xdut.xu{i}.{p}"
+    if isinstance(top, Extracted):          # in a chip the nets of the core carry its cell name
+        node = "xdut." + re.search(r"\s(\S*)sel0\s", top.text)[1] + "{p}{i}"
     vecs = [f"v({node.format(p=p, i=i)})" for p in ("sel", "selb") for i in range(cfg.slots)]
     pads = "i(Vvdd) i(Vvsw) i(Vvss)"
     ctl = (f"save {' '.join(vecs)} {pads}\ntran 1n {len(codes) * period:.6g}\n"
@@ -131,7 +146,7 @@ def _biased(cfg: Config, vsw: float, pmos: bool, column: int | None = None) -> t
     top, inst, addr = _top(cfg, column)
     vs = cfg.supplies.vsp if pmos else 0.0
     bus, idle = ("sfp", "sfn") if pmos else ("sfn", "sfp")
-    deck = [render(top), OPTIONS, _supplies(cfg, vsw), inst,
+    deck = [_render(top), OPTIONS, _supplies(cfg, vsw), inst,
             f"Vdf df 0 {vs}", f"Vs {bus} 0 {vs}", f"Vidle {idle} 0 0",
             f"Vg g 0 {vs}", f"Ven en 0 {cfg.supplies.vdd}"]
     deck += [f"V{a} {a} 0 0" for a in addr]
@@ -263,11 +278,11 @@ def vt_extrapolated(lin: np.ndarray, column: int) -> float:
 
 
 def cap_job(cfg: Config, vsw: float, corner: str, temp: float, freq: float = 1e5,
-            only: list[int] | None = None) -> dict:
+            only: list[int] | None = None, options: str = OPTIONS) -> dict:
     """AC current into the drain force pad for each capacitor and the open slot of its column,
     and the same capacitor on ideal sources. only limits it to some slots."""
     top, inst, addr = _top(cfg)
-    deck = [render(top), OPTIONS, _supplies(cfg, vsw), inst, f"Ven en 0 {cfg.supplies.vdd}",
+    deck = [_render(top), options, _supplies(cfg, vsw), inst, f"Ven en 0 {cfg.supplies.vdd}",
             "Vdf df 0 dc 0 ac 1\nVg g 0 0\nVsfn sfn 0 0\nVsfp sfp 0 0\nVss ss 0 0",
             "Rds ds 0 1e12", SHUNT]
     deck += [f"V{a} {a} 0 0" for a in addr]

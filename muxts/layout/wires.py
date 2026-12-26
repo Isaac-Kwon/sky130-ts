@@ -195,8 +195,10 @@ class Wires:
             r.append(float(solve(e)[at[t] - 1]))
         return {"highest": max(r), "median": float(np.median(r))}
 
-    def simulation_netlist(self, dst: Path) -> None:
-        """Write the extracted circuit with ideal wires and all wire capacitance."""
+    def simulation_netlist(self, dst: Path, fill: bool = False) -> None:
+        """Write the extracted circuit with ideal wires and all wire capacitance. fill: pieces of
+        metal on no device are density fill. They count as grounded, which gives every wire at least
+        the load that floating pieces would."""
         caps = dict(self.caps)
         for _, nodes, rest in self.lines:
             if "cap_mim_m3_1" in rest[0]:
@@ -218,6 +220,13 @@ class Wires:
             out.append(" ".join([f"X{k}", *nodes, *rest, *([f"m={m}"] if m > 1 else [])]))
         # A scrap of metal on no device has no DC level, which ngspice cannot solve.
         used = {n for nodes, _ in same for n in nodes} | set(self.head[2:])
+        if fill:
+            load: dict[tuple, float] = defaultdict(float)
+            for pair, c in caps.items():
+                pair = tuple(sorted(n if n in used else "vss" for n in pair))
+                if pair[0] != pair[1]:
+                    load[pair] += c
+            caps = load
         caps = {pair: c for pair, c in caps.items() if used.issuperset(pair)}
         out += [f"C{k} {a} {b} {c:.5g}" for k, ((a, b), c) in enumerate(caps.items())]
         Path(dst).write_text("\n".join(out + [".ends"]) + "\n")

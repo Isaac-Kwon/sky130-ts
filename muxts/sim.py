@@ -76,3 +76,33 @@ def run_many(jobs: list[dict], workers: int | None = None) -> list[dict]:
     """Run jobs (keyword arguments of run) in parallel, results in job order."""
     with ThreadPoolExecutor(workers or os.cpu_count()) as ex:
         return list(ex.map(lambda j: run(**j), jobs))
+
+
+def plain_diodes(deck: str) -> str:
+    """The deck with its PDK diodes replaced by level 1 copies and separate series resistors.
+
+    ngspice 42 scales the area of a level 3 diode again at every further analysis of a run, after
+    which the diode no longer conducts. It also often fails to converge on the node inside such
+    a diode during a discharge. Area is in um2 here, so model values per um2 apply as they are."""
+    used = set()
+
+    def line(hit: re.Match) -> str:
+        name, a, c, model, rest = hit.groups()
+        size = dict(re.findall(r"(\w+)=(\S+)", rest))
+        m = float(size.get("m", 1))
+        area, pj = m * float(size["area"]) / 1e12, m * float(size["perim"]) / 1e6
+        used.add(model)
+        return (f"R{name}s {a} {name}x {{muxts_rs_{model}/{area:g}}}\n"
+                f"D{name} {name}x {c} muxts_{model} area={area:g} pj={pj:g}")
+
+    deck = re.sub(r"^X(\S+) (\S+) (\S+) sky130_fd_pr__(diode_\w+)( .*)$", line, deck, flags=re.M)
+    models = []
+    for model in sorted(used):
+        f = library().parent / f"../../libs.ref/sky130_fd_pr/spice/sky130_fd_pr__{model}.model.spice"
+        text = re.sub(r"\s*;.*$", "", f.read_text(), flags=re.M)
+        got = dict(re.findall(r"^\+ (\w+) = (.+)$", text, re.M))
+        keep = {k: got[k] for k in ("js", "jsw", "n", "cj", "mj", "pb", "cjsw", "mjsw", "php", "vb", "ibv", "eg", "xti", "tref")}
+        keep = {{"php": "phs"}.get(k, k): v for k, v in keep.items()}
+        models.append(f".param muxts_rs_{model} = {got['rs']}")
+        models.append(f".model muxts_{model} d level=1 " + " ".join(f"{k}={v}" for k, v in keep.items()))
+    return "\n".join(models + [deck])

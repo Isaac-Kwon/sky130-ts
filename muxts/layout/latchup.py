@@ -13,6 +13,7 @@ import klayout.db as kdb
 FAR, NEAR = 15.0, 6.0
 HALF_CONTACT = 0.085     # the rule counts from the centre of the contact
 WINDOW, STEP, MAX_DENSITY = 50.0, 25.0, 0.77
+FILL = {"m1": (36, 28), "m2": (41, 28), "m3": (34, 28), "m4": (51, 28)}
 METALS = {"m1": (68, 20), "m2": (69, 20), "m3": (70, 20), "m4": (71, 20)}
 
 
@@ -41,7 +42,8 @@ def untapped(gds: Path, reach: float = FAR) -> int:
 
 
 def dense_windows(gds: Path) -> dict[str, dict]:
-    """Highest metal density of any window and the number of windows above the limit."""
+    """Highest metal density of any window and the number of windows above the limit.
+    Density fill counts, if the file has any."""
     ly, top, get = _load(gds)
     box = top.bbox()
     s, per = round(STEP / ly.dbu), round(WINDOW / STEP)
@@ -49,7 +51,7 @@ def dense_windows(gds: Path) -> dict[str, dict]:
     res = {}
     for name, layer in METALS.items():
         area = [[0] * ny for _ in range(nx)]
-        for poly in get(*layer).decompose_trapezoids_to_region().each():
+        for poly in (get(*layer) + get(*FILL[name])).merged().decompose_trapezoids_to_region().each():
             b = poly.bbox()
             for i in range((b.left - box.left) // s, (b.right - 1 - box.left) // s + 1):
                 for j in range((b.bottom - box.bottom) // s, (b.top - 1 - box.bottom) // s + 1):

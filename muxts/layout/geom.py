@@ -12,8 +12,11 @@ LAYERS = {
     "hvi": (75, 20), "hvntm": (125, 20), "li": (67, 20), "mcon": (67, 44),
     "m1": (68, 20), "via1": (68, 44), "m2": (69, 20), "via2": (69, 44),
     "m3": (70, 20), "via3": (70, 44), "m4": (71, 20), "via4": (71, 44), "m5": (72, 20),
-    "rm3": (70, 13), "capm": (89, 44), "boundary": (235, 4),
+    "glass": (76, 20), "rm3": (70, 13), "capm": (89, 44), "boundary": (235, 4),
 }
+# Markers that keep the PDK's density fill out: diffusion and poly, then metal 1 to 5. Local
+# interconnect follows the metal ones.
+FILL_BLOCK = ((22, 24), (62, 24), (105, 52), (107, 24), (112, 4), (117, 4))
 LABEL = {"m1": (68, 5), "m2": (69, 5), "m3": (70, 5), "m4": (71, 5), "m5": (72, 5)}
 PIN = {"m1": (68, 16), "m2": (69, 16), "m3": (70, 16), "m4": (71, 16), "m5": (72, 16)}
 # name: lower, upper, size, spacing, margin of the cut inside the drawn overlap

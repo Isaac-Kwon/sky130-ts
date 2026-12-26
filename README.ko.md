@@ -2,7 +2,7 @@
 
 [English](README.md) | 한국어
 
-NMOS, PMOS, 저항, 커패시터를 공용 패드로 하나씩 골라 측정하는 테스트 구조의 SPICE 넷리스트와 코어 GDS를 설정 파일에서 생성합니다. GDS에는 패드, ESD, 밀도 채움이 없으므로 그대로 제출할 수 없습니다.
+NMOS, PMOS, 저항, 커패시터를 공용 패드로 하나씩 골라 측정하는 테스트 구조의 SPICE 넷리스트와 코어 GDS를 설정 파일에서 생성합니다. 준비된 크기는 탐침 패드, ESD 보호, 밀도 채움이 있는 칩으로도 만들 수 있습니다. 실 링, 칩 ID, 셔틀의 사전 검사가 빠져 있으므로 그대로 제출할 수 없습니다.
 
 ## 사용법
 
@@ -25,7 +25,10 @@ sudo apt install klayout                   # 두 번째 DRC용 (0.28로 시험),
 scripts/setup_layout.sh ~/pdk              # Magic, Netgen과 PDK의 레이아웃 파일 (해시 확인)
 export PDK_ROOT=~/pdk/share/pdk MUXTS_MAGIC=~/pdk/magic/bin/magic MUXTS_NETGEN=~/pdk/netgen/bin/netgen
 python scripts/check_layout.py configs/array256.yaml              # GDS 생성, DRC, 안테나, LVS 검사
-python scripts/extract_layout.py configs/default.yaml             # 기생 추출
+python scripts/build_chip.py 256                                  # 코어에 패드, ESD, 밀도 채움 추가: GDS, 검사, 추출
+python sim/chip.py 256 out/muxts256/chip                          # 그 칩으로 확인 반복
+python sim/esd.py                                                 # 방전, 클램프, 패드 누설 시뮬레이션
+python scripts/extract_layout.py configs/default.yaml             # 코어의 기생 추출
 python scripts/extract_layout.py configs/array256.yaml
 python sim/postlayout.py out/muxts20/extract out/muxts256/extract  # 몇 시간 걸리며 단계별로 나눠 실행 가능
 python sim/extract.py run run256 report            # 시뮬레이션 측정값에서 DC 파라미터 추출, reports/extraction.md
@@ -34,19 +37,19 @@ python scripts/draw_layout.py configs/array256.yaml out/muxts256/layout/muxts256
 
 `build`는 넷리스트(`.spice`), 주소표(`address_map.csv`), 한계표(`limits.md`)를 만듭니다.
 
-GDS 파일은 이 레포에 두지 않습니다. `scripts/check_layout.py`로 생성합니다.
+GDS 파일은 이 레포에 두지 않습니다. 코어는 `scripts/check_layout.py`로, 칩은 `scripts/build_chip.py`로 생성합니다.
 
 ## 준비된 크기
 
 모든 명령은 설정 파일 대신 칸 수만 받아도 됩니다: `python -m muxts build 1024`. 어느 크기든 소자 종류는 같고 반복 수가 다릅니다.
 
-| 칸 | 행 × 열 | FET과 저항의 반복 수 | 소자마다 이웃한 짝 | 코어 |
-|---|---|---|---|---|
-| 64 | 8 × 8 | 1, L = 0.18 µm 제외 | – | 0.48 × 0.36 mm |
-| 128 | 16 × 8 | 2 | – | 0.53 × 0.58 mm |
-| 256 | 16 × 16 | 4 | – | 0.95 × 0.58 mm |
-| 512 | 32 × 16 | 8 | 3 | 1.03 × 1.02 mm |
-| 1024 | 32 × 32 | 16 | 6 | 1.97 × 1.03 mm |
+| 칸 | 행 × 열 | FET과 저항의 반복 수 | 소자마다 이웃한 짝 | 코어 | 패드 포함 칩 |
+|---|---|---|---|---|---|
+| 64 | 8 × 8 | 1, L = 0.18 µm 제외 | – | 0.48 × 0.36 mm | 1.13 × 0.70 mm |
+| 128 | 16 × 8 | 2 | – | 0.53 × 0.58 mm | 1.13 × 0.93 mm |
+| 256 | 16 × 16 | 4 | – | 0.95 × 0.58 mm | 1.13 × 0.93 mm |
+| 512 | 32 × 16 | 8 | 3 | 1.03 × 1.02 mm | 1.13 × 1.37 mm |
+| 1024 | 32 × 32 | 16 | 6 | 1.97 × 1.03 mm | 2.06 × 1.38 mm |
 
 `sim/sizes.py`가 크기마다 디코더, 전류 오차, 커패시터 오차를 확인합니다. 설정 파일은 `configs/array*.yaml`이며, 소자를 바꾸려면 하나를 복사해서 고치세요.
 
@@ -59,6 +62,7 @@ GDS 파일은 이 레포에 두지 않습니다. `scripts/check_layout.py`로 �
 | 같은 소자를 여러 번 배치 | 유닛에 `repeat: n` |
 | open 칸 배치 변경 | `array.open_per_column` (기본 true: 열마다 open 칸 하나, `monitors`를 쓰면 FET 열에서는 표준 MOS로 바뀜) |
 | 배열이 스스로 상태를 점검하게 하기 | `array.spread: true`로 두면 [자가 점검](#자가-점검)에 맞춰 유닛을 흩어 놓습니다. 끄면 목록 순서대로 놓이고 open 칸은 0번 행에 옵니다 |
+| 패드와 ESD 보호 변경 | 설정 파일의 `pads:` (패드 열림, 간격, 다이오드와 클램프 크기). `enabled: false`면 코어만 나옴 |
 | 스위치 강도 변경 | `switch.force` (칸마다), `switch.column` (열마다). 슬라이스 병렬 개수 |
 | 새 PDK 소자 모델 추가 | `muxts/primitives.py`의 표 |
 | 새 유닛 종류 추가 | `muxts/units.py`에 클래스 추가 후 `UNITS`에 등록, `config.py`의 `UNIT_TYPES`에 이름 추가 |
@@ -75,8 +79,9 @@ GDS 파일은 이 레포에 두지 않습니다. `scripts/check_layout.py`로 �
 | `decoder.py`, `array.py` | 디코더 생성, 주소 배정과 버스 연결 |
 | `arrange.py`, `health.py` | 자가 점검용 배치, 점검 측정 목록, 고장 진단 |
 | `characterize.py`, `headroom.py` | 스위치 Ron과 DUT 전류 측정, 헤드룸 판정 |
+| `esd.py` | 패드 순서, 패드 다이오드, 입력 필터, 전원 클램프 |
 | `build.py` | 출력 파일과 disclaimer 작성 |
-| `layout/` | 코어 GDS. `core.py`가 전체 조립, `switch.py`가 스위치, `logic.py`가 로직 배선, `dut.py`가 소자 배치, `verify.py`가 DRC와 LVS, `antenna.py`와 `latchup.py`가 안테나 비율, 탭 거리, 금속 밀도 검사, `wires.py`가 배선 저항 계산 |
+| `layout/` | 코어 GDS. `core.py`가 전체 조립, `switch.py`가 스위치, `logic.py`가 로직 배선, `dut.py`가 소자 배치, `verify.py`가 DRC와 LVS, `antenna.py`와 `latchup.py`가 안테나 비율, 탭 거리, 금속 밀도 검사, `wires.py`가 배선 저항 계산. `pads.py`가 패드 블록, `chip.py`가 코어와의 연결, `fill.py`가 PDK 밀도 채움 |
 
 드레인 버스는 2단입니다. 가로 간선에서 열 스위치를 거쳐 선택한 열로만 이어지므로 다른 열의 누설이 패드로 오지 않습니다. 주소는 `열 << 행 비트 수 | 행`입니다.
 
@@ -97,6 +102,25 @@ GDS 파일은 이 레포에 두지 않습니다. `scripts/check_layout.py`로 �
 | `vdd`, `vsw`, `vss` | 1.8 V, 5 V, 접지 |
 
 `sfn`과 `sfp`는 반드시 분리합니다. PMOS는 소스를 2.8 V로 올려 측정하는데, 버스를 합치면 꺼져 있는 1.8 V NMOS의 게이트와 소스 사이에 2.8 V가 걸립니다.
+
+패드는 코어 아래의 2 × 11 블록 하나이며 열림 60 µm, 간격 100 µm입니다. 모든 크기에서 같으므로 탐침 카드 하나로 잴 수 있습니다.
+
+| 줄 | 왼쪽부터 |
+|---|---|
+| 위 | `df` `sfn` `sfp` `ds` `ss` `g` `vss` `vsw` `vdd` `en` `vss` |
+| 아래 | `a0`부터 `a9`, `vss`. 그 크기에서 쓰지 않는 주소 패드는 `vss`에 묶음 |
+
+### ESD 보호
+
+- 신호 패드마다 `vsw`와 `vss`로 가는 다이오드가 하나씩 있습니다. `ds`, `ss`, `g`, `en`, 주소 패드에는 약 600 Ω 직렬 저항과 작은 다이오드 한 쌍이 더 있습니다. `df`, `sfn`, `sfp`는 소자 전류가 흐르므로 저항이 없습니다.
+- `vsw`와 `vss` 사이의 클램프 4개, `vdd`와 `vss` 사이의 클램프 1개가 방전 전류를 흘립니다.
+- **`vsw`를 가장 먼저 켜고 가장 나중에 끄세요.** 패드가 `vsw`보다 높으면 다이오드를 통해 `vsw`로 전류가 흐릅니다.
+- 전원은 10 µs 이상에 걸쳐 올리세요. 약 1 µs 안에 올리면 방전으로 보고 클램프가 켜집니다.
+- 목표는 1 kV HBM이며 시뮬레이션(`sim/esd.py`)으로만 확인했습니다. 이 소자들의 공개된 ESD 실측 데이터가 없어 등급은 말할 수 없습니다.
+
+### 밀도 채움
+
+`build_chip.py`가 PDK의 `generate_fill.py`로 채우고 `check_density.py`로 확인합니다. 측정 대상 소자 위는 비웁니다. PDK 채움만으로는 스위치 사이에서 local interconnect, metal 5, 큰 배열에서는 metal 1까지 기준보다 모자라므로 이 층들은 `fill.py`가 더 촘촘히 채웁니다. 힘 패드의 넓은 metal 4 배선 옆에서는 채움을 다시 뺍니다. 50 µm 구역마다 금속이 77 %를 넘으면 안 되기 때문입니다.
 
 ## 자가 점검
 
@@ -137,5 +161,6 @@ T-gate의 Ron은 전원 중간 부근에서 가장 커집니다. `headroom.py`�
 - sense 탭은 소자의 금속 1, 2에 붙습니다. PDK 소자 셀 안의 컨택과 local interconnect 저항은 측정값에 남습니다. 칸별 값은 `sim/postlayout.py`가 `reports/data/postlayout.json`에 적습니다.
 - FET을 스윕할 때는 장비가 sense 패드에서 VDS를 맞추게 하세요. force 패드에 전압만 걸면 접선법 Vt가 최대 16 mV, Ron이 34 % 달라집니다(TT 27 °C). `reports/extraction.md`를 보세요.
 - 약 100 °C를 넘으면 꺼진 sense 스위치 전체의 누설 때문에 sense 전압이 밀립니다. 가장 나쁜 코너에서 512칸은 약 1 mV, 1024칸은 약 2 mV입니다. 기준 FET을 게이트를 끈 채로 선택해 sense 전압과 force 전압의 차이를 읽고, 이후 측정값에서 빼세요. 크기별 효과는 `reports/summary.md`에 있습니다.
+- 패드가 있으면 꺼진 게이트 스위치 전체의 누설이 게이트 패드의 직렬 저항으로도 흐릅니다. 1024칸, SF 125 °C에서 게이트 전압이 약 0.8 mV 밀립니다. 문턱 아래 전류에서는 1.1 %, 최대 전류에서는 0.05 %의 오차입니다.
 - open 슬롯을 빼고 1 µA 이상이면 추가 오차는 TT 27 °C, SS 125 °C, FF -40 °C에서 FET 1 %, 저항 0.5 % 이내입니다. SF 125 °C에서는 고저항이 가장 작은 전류에서 0.5 %를 넘습니다. 빼지 않으면 125 °C의 작은 전류는 수십 % 틀릴 수 있습니다.
 - 모든 결과는 SPICE 모델 기반입니다. 미스매치와 실리콘 검증은 포함하지 않습니다.

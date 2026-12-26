@@ -64,10 +64,10 @@ def currents(c) -> dict:
     return out
 
 
-def capacitors(c) -> list[dict]:
+def capacitors(c, options: str = bench.OPTIONS) -> list[dict]:
     """The farthest copy of each size, at 1 MHz as recommended for high temperature."""
     far = {s.label: s.index for s in array.slots(c) if s.unit.spec.type == "cap"}
-    res = sim.run_many([bench.cap_job(c, vsw, corner, temp, 1e6, list(far.values())) for corner, temp, vsw, _ in DC_CASES])
+    res = sim.run_many([bench.cap_job(c, vsw, corner, temp, 1e6, list(far.values()), options) for corner, temp, vsw, _ in DC_CASES])
     return [dict(case=case, freq=1e6, open=o, rows=x) for case, r in zip(DC_CASES, res) for o, x in [bench.cap_compare(c, r)]]
 
 

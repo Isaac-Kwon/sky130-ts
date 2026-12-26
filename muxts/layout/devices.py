@@ -57,6 +57,18 @@ class Library:
         self.requests[name] = (model, f"w {w:g} l {l:g} nf {nf} {opt}")
         return name
 
+    def fet_ringed(self, model: str, w: float, l: float, nf: int, both: bool = False) -> str:
+        """FET of nf fingers, each w wide, in a guard ring. Gate contacts at the top, or at both ends."""
+        name = f"{model}_f{tag(w)}_l{tag(l)}_nf{nf}_{'tb' if both else 't'}"
+        self.requests[name] = (model, f"w {w:g} l {l:g} nf {nf} guard 1 topc 1 botc {int(both)}")
+        return name
+
+    def diode(self, model: str, w: float, l: float, n: int) -> str:
+        """n strips, l wide and w high, stacked, with a ring of the other type around each."""
+        name = f"{model}_w{tag(w)}_l{tag(l)}_n{n}"
+        self.requests[name] = (model, f"w {l:g} l {w:g} nx 1 ny {n} doverlap 1")
+        return name
+
     def res(self, model: str, l: float) -> str:
         name = f"{model}_l{tag(l)}"
         self.requests[name] = (model, f"l {l:g} guard 1")

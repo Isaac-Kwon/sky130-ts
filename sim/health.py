@@ -10,7 +10,7 @@ import time
 from dataclasses import replace
 
 import run_all  # noqa: F401  (sets the import path)
-from muxts import array, config, health, sim
+from muxts import array, config, esd, health, sim
 from muxts.spice import Subckt, num, render
 from run_all import ALL_CASES, DATA, ROOT
 
@@ -43,12 +43,15 @@ def inject(top: Subckt, f: health.Fault | None) -> None:
         swap(lambda n: n == f"R{bus}t0", bus, f"{bus}_open")
 
 
-def readings_job(cfg, fault, todo, case) -> dict:
+def readings_job(cfg, fault, todo, case, r_force: float | None = None) -> dict:
+    """r_force: with pads and ESD protection, and this much wire at the force pads."""
     corner, temp, vsw, vdd = case
     top = array.array(cfg)
     inject(top, fault)
+    if r_force is not None:
+        top = esd.chip(cfg, core=top, r_force=r_force)
     n = array.address_bits(cfg)
-    deck = [render(top), f"Vvsw vsw 0 {vsw}\nVvdd vdd 0 {vdd}\nVvss vss 0 0\nVen en 0 {vdd}",
+    deck = [sim.plain_diodes(render(top)), f"Vvsw vsw 0 {vsw}\nVvdd vdd 0 {vdd}\nVvss vss 0 0\nVen en 0 {vdd}",
             f"Xdut {' '.join(top.ports)} {top.name}",
             "Vsfn sfn 0 0\nVsfp sfp 0 0\nVg g 0 0\nVdf src 0 0",
             f"Bl src df i = {health.LIMIT}*tanh(v(src,df)*100)",

@@ -348,6 +348,74 @@ def layout_section(ck: Checks, cfg) -> list[str]:
     return md
 
 
+def chip_section(ck: Checks) -> list[str]:
+    """The core with pads, ESD protection and density fill, from build_chip.py, sim/esd.py and sim/chip.py."""
+    lay, e, runs = read("chip_layout"), read("esd"), read("chip")
+    md = ["", "## Chip with pads, ESD protection and density fill", "",
+          "| Slots | Size | DRC, Magic | DRC, KLayout | Antenna | Over 6 µm from a tap | LVS | Density windows out of range |",
+          "|---|---|---|---|---|---|---|---|"]
+    for r in lay:
+        n = [sum(r[k].values()) for k in ("drc_rules", "klayout_rules", "antenna_layers")]
+        out = sum(d["out"] for d in r["density"].values())
+        size = f"{r['width_um'] / 1000:.2f} × {r['height_um'] / 1000:.2f} mm"
+        md.append(f"| {r['slots']} | {size} | {n[0]} | {n[1]} | {n[2]} | {r['beyond_6um_from_tap']} | {r['lvs_result']} | {out} |")
+        name = f"Chip {r['slots']} slots:"
+        ck.add(f"{name} DRC, antenna, taps and LVS", r["lvs_match"] and not (sum(n) or r["beyond_6um_from_tap"]),
+               f"{n[0]}, {n[1]} and {n[2]} errors, {r['lvs_result']}")
+        ck.add(f"{name} density with fill, PDK script", not out, f"{out} windows of 700 µm out of range")
+    md += ["", "KLayout's rule deck does not look at the fill layers; Magic's does. The PDK script checks only chips "
+           "of at least 700 µm in both directions.", "", "### Discharge", "",
+           "Human body model between pads, highest voltage in volt over all pairs, TT and SS models. "
+           "This is a simulation: device models know no breakdown, and no measured stress data are public. The table is no rating.", "",
+           "| Stress | Any pad | Force pads, at the core | `vsw` | `vdd` | Address, behind the resistor | Sense and gate, behind the resistor |",
+           "|---|---|---|---|---|---|---|"]
+    tops = {}
+    for kv in sorted({r["kv"] for k in ("hbm", "hbm2") for r in e.get(k, [])}):
+        rs = [r for k in ("hbm", "hbm2") for r in e.get(k, []) if r["kv"] == kv]
+        tops[kv] = v = {k: max(r[k] for r in rs) for k in ("pad", "force", "vsw", "vdd", "inner", "sense")}
+        md.append(f"| {kv:g} kV, {len(rs)} runs | " + " | ".join(f"{x:.2f}" for x in v.values()) + " |")
+    v = tops[1.0]
+    ck.add("ESD, 1 kV HBM: 5 V devices at the core stay below 10.5 V", max(v["force"], v["vsw"], v["sense"]) < 10.5,
+           f"force {v['force']:.2f} V, vsw {v['vsw']:.2f} V")
+    slow = [r for r in e["ramps"] if r["rise"] >= 9e-6]
+    ck.add("ESD clamps stay off when a supply rises in 10 µs or more", max(r["gate"] for r in slow) < 0.5,
+           f"clamp gate at most {max(r['gate'] for r in slow):.2f} V")
+    md += ["", "### Measurements through the pads", "",
+           "Largest error after subtracting the baseline, as in the sections above, with pads, ESD protection and 2 Ω in every "
+           "force line. Capacitors and decoder use the circuit extracted with the fill, once with every "
+           "piece of fill grounded and once without fill. Floating fill lies between the two.", "",
+           "| Slots | Condition | FET | Resistor | Capacitor, fill grounded | Capacitor, no fill |", "|---|---|---|---|---|---|"]
+    notes = []
+    for n, r in runs.items():
+        for case in dict.fromkeys(tuple(x["case"]) for x in r["currents"]["dc"]):
+            got = [max(x["err"] for x in r["currents"]["dc"] if tuple(x["case"]) == case and x["kind"] == k) for k in ("fet", "res")]
+            for k in ("capacitors", "floating"):
+                got.append(max((y["err"] for x in r.get(k, []) if tuple(x["case"]) == case for y in x["rows"]), default=None))
+            md.append(f"| {n} | {cond(case)} | " + " | ".join("not run" if g is None else f"{100 * g:.3f} %" for g in got) + " |")
+        for kind in ("fet", "res"):
+            judge(ck, f"Chip {n} slots: {kind} current error through the pads", r["currents"]["dc"], kind)
+        judge(ck, f"Chip {n} slots: capacitor error with fill, 1 MHz",
+              [dict(y, kind="cap", case=x["case"]) for k in ("capacitors", "floating") for x in r.get(k, []) for y in x["rows"]], "cap")
+        if "decoder" in r:
+            ck.add(f"Chip {n} slots: decoder with pads and fill", all(x["max_on"] == 1 and not x["errors"] for x in r["decoder"]),
+                   f"{sum(len(x['errors']) for x in r['decoder'])} errors")
+        if "health" in r:
+            ck.add(f"Chip {n} slots: self check through the pads",
+                   all({g.split(",")[0] for g in x["guess"]} == {x["fault"].split(",")[0]} if x["fault"] else not x["wrong"] for x in r["health"]),
+                   f"{sum(not x['fault'] for x in r['health'])} healthy runs, {sum(bool(x['fault']) for x in r['health'])} faults")
+        if "offsets" in r:
+            o = r["offsets"][0]
+            notes += ["", f"{n} slots, strongest PMOS at sf 125 °C, sense shift subtracted: {100 * o['err']:.3f} % at most."]
+            if o["err"] > LIMITS["fet"]:
+                notes[-1] += (" Over the limit of 1 %, only below the threshold voltage: the leakage of the off gate switches "
+                           "flows through the series resistor of the gate pad and shifts the gate by about 0.8 mV. "
+                           "At full current the error is 0.05 %.")
+        left = [text for k, text in (("decoder", "decoder"), ("health", "self check")) if k not in r]
+        if left:
+            notes += ["", f"Not simulated at {n} slots with pads and fill: {' and '.join(left)}. The decoder was simulated without pads, see above."]
+    return md + notes
+
+
 def main() -> int:
     cfg = config.load(ROOT / "configs" / "default.yaml")
     data = characterize.load(ROOT / "data" / "characterization.json")
@@ -458,6 +526,7 @@ def main() -> int:
     md += health_section(ck)
     md += sizes_section(ck)
     md += layout_section(ck, cfg)
+    md += chip_section(ck)
     ck.add("T4 leakage curves are smooth (no unsettled solver points)",
            all(r["outliers"] == 0 for r in t4["runs"]), f"{sum(r['points'] for r in t4['runs'])} points")
 

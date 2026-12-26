@@ -58,6 +58,55 @@ puts "TOTAL [drc list count total]"
     return rules
 
 
+def drc_tiled(gds: Path, top: str, work: Path, tile: float = 300.0, halo: float = 20.0, workers: int = 4) -> dict[str, int]:
+    """drc() in windows of tile x tile um that run side by side, for chips with density fill. Every
+    window is cut out with a border of halo um. Errors that lie in the border alone belong to the
+    neighbour or come from the cut, and do not count. halo must exceed the reach of every rule."""
+    import klayout.db as kdb
+    work.mkdir(parents=True, exist_ok=True)
+    ly = kdb.Layout()
+    ly.read(str(gds))
+    cell = ly.cell(top)
+    b = cell.dbbox()
+    nx, ny = max(1, round(b.width() / tile)), max(1, round(b.height() / tile))
+    w, h = b.width() / nx, b.height() / ny
+    jobs = []
+    for i in range(nx):
+        for j in range(ny):
+            own = kdb.DBox(b.left + i * w, b.bottom + j * h, b.left + (i + 1) * w, b.bottom + (j + 1) * h)
+            name = f"tile_{i}_{j}"
+            cut = ly.cell(ly.clip(cell.cell_index(), own.enlarged(halo, halo)))
+            cut.name = name
+            opt = kdb.SaveLayoutOptions()
+            opt.format = "GDS2"
+            opt.select_cell(cut.cell_index())
+            ly.write(str(work / f"{name}.gds"), opt)
+            jobs.append((name, own, cut.dbbox()))
+
+    def run(job) -> Counter:
+        name, own, box = job
+        folder = work / name
+        folder.mkdir(exist_ok=True)
+        log = run_magic(_load(work / f"{name}.gds", name, False) + """
+puts "BOX [box values]"
+drc on
+drc style drc(full)
+drc check
+drc catchup
+foreach {why boxes} [drc listall why] { foreach b $boxes { puts "ERR $b $why" } }
+puts "TOTAL [drc list count total]"
+""", folder)
+        seen = [int(v) * 0.005 for v in re.search(r"^BOX (.*)$", log, re.M)[1].split()]
+        if abs(seen[2] - seen[0] - box.width()) > 5 or abs(seen[3] - seen[1] - box.height()) > 5:   # Magic skips some layers
+            raise LayoutError(f"Magic saw {seen} instead of {box} in {name}")
+        errors = re.findall(r"^ERR (-?\d+) (-?\d+) (-?\d+) (-?\d+) (.*)$", log, re.M)
+        if bool(int(re.search(r"^TOTAL (\d+)", log, re.M)[1])) != bool(errors):
+            raise LayoutError(f"Magic's DRC reports disagree in {name}")
+        return Counter(e[4] for e in errors if own.touches(kdb.DBox(*(int(v) * 0.005 for v in e[:4]))))
+    with ThreadPoolExecutor(workers) as ex:
+        return dict(sum(ex.map(run, jobs), Counter()))
+
+
 def klayout_drc(gds: Path, top: str, work: Path) -> dict[str, int]:
     """The PDK's KLayout rule deck, all groups except seal ring. It checks the drawn implant
     layers, which Magic draws anew from its own device types and so cannot judge."""
@@ -109,16 +158,19 @@ def _metal_tech(work: Path, local: bool) -> Path:
 
 
 def extract(gds: Path, top: str, work: Path, resistance: bool = False, tolerance: int = 10,
-            local: bool = True, supply: str = "") -> Path:
+            local: bool = True, supply: str = "", caps: bool = False) -> Path:
     """Netlist for LVS, or with resistance=True one with parasitic R. The latter
     comes with a second one, TOP.c.spice, without R but with the capacitance between nets:
     next to resistors Magic writes all capacitance to ground.
-    local: see _metal_tech. supply: resistance of this supply net only, instead of all
+    caps=True writes the second one and the one for LVS. local: see _metal_tech. supply: resistance of this supply net only, instead of all
     nets but the supplies."""
     work.mkdir(parents=True, exist_ok=True)
     out = work / f"{top}.{'rc' if resistance else 'lvs'}.spice"
     s = _load(gds, top, True)
-    if resistance:
+    if caps:
+        out = work / f"{top}.c.spice"
+        s += f"extract all\next2spice lvs\next2spice -o {(work / f'{top}.lvs.spice').resolve()}\next2spice cthresh 0.01\n"
+    elif resistance:
         s = f"tech load {_metal_tech(work, local).resolve()} -noprompt -override\n" + s
         s += f"""extract all
 ext2sim labels on

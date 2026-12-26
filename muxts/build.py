@@ -4,7 +4,7 @@ from __future__ import annotations
 import csv
 from pathlib import Path
 
-from . import array, headroom, spice
+from . import array, esd, headroom, spice
 from .characterize import CONDITIONS, switch_key, vsw_points
 from .config import Config
 
@@ -14,6 +14,7 @@ ALWAYS = (
     "The summed off-state leakage of all unselected slots sets the lowest current that can "
     "be measured. Subtract the baseline slot of the same column (address_map.csv).",
     "Small capacitances are buried in bus parasitics. Subtract the open slot.",
+    "With pads: switch VSW on first and off last. A pad above VSW feeds it through its diode.",
     "Change the address only while EN is low. Address lines pass through other codes and "
     "would connect two DUTs at once.",
     "While PMOS units are measured keep sfn at 0 V. sfp then sits above the 1.8 V device "
@@ -59,6 +60,8 @@ def build(cfg: Config, data: dict, outdir: str | Path) -> Path:
              ["* LIMITATIONS"] + [f"*   {x}" for x in ALWAYS]
     (out / f"{cfg.name}.spice").write_text(
         "\n".join(header) + "\n\n" + spice.render(array.array(cfg)))
+    if cfg.pads.enabled:
+        (out / f"{cfg.name}_chip.spice").write_text("\n".join(header) + "\n\n" + spice.render(esd.chip(cfg)))
     mate = {a.index: b.index for p in array.pairs(cfg) for a, b in (p, p[::-1])}
     base = lambda s: array.column_open(cfg, s).index if cfg.array.open_per_column else ""
     nbits = array.address_bits(cfg)
